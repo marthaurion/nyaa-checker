@@ -16,7 +16,7 @@ CATEGORY = "3_1" # English-Translated Light Novels
 
 KEYWORDS = ["[Yen Press]", "[J-Novel Club]", "[Seven Seas]", "[Kobo]", "[Kindle]", "[Kadokawa]", "[Cross Infinite World]"]
 INCREMENTAL_PAGES = 3
-MAX_PAGES = 20
+MAX_PAGES = 30
 
 def scrapeSinglePage(page: int) -> list[tuple[str, str, str]]:
     url = SEARCH_URL + f"?c={CATEGORY}" + f"&p={page}"
