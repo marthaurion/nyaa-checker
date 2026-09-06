@@ -51,4 +51,5 @@ pruned entry cannot reappear.
 Edit `KEYWORDS` in `main.py` to change which publisher tags are matched.
 
 The console shows page progress and any warnings/errors. A full record of every
-queued torrent goes to `logs/output.log` (rotated) for later review.
+queued torrent goes to `logs/output.log` for later review; each run starts a
+fresh file and the previous run is kept as `logs/output.log.1`.

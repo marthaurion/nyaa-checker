@@ -107,11 +107,15 @@ def scrapePages(max_pages: int = MAX_PAGES, keep_days: int = KEEP_DAYS) -> None:
 
 def setupLogging() -> None:
     """Verbose INFO log to file; console only shows warnings and errors.
-    Routine progress is printed directly (see scrapePages)."""
+    Routine progress is printed directly (see scrapePages). Each run starts a
+    fresh log; the previous run is kept as output.log.1."""
     logPath = Path("logs") / "output.log"
     logPath.parent.mkdir(parents=True, exist_ok=True)
 
-    fileHandler = RotatingFileHandler(logPath, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    # maxBytes=0 disables size-based rotation; we roll over once per run instead.
+    fileHandler = RotatingFileHandler(logPath, maxBytes=0, backupCount=1, encoding="utf-8")
+    if logPath.exists() and logPath.stat().st_size > 0:
+        fileHandler.doRollover()
     fileHandler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     fileHandler.setLevel(logging.INFO)
 

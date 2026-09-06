@@ -16,11 +16,6 @@ class LNTracker():
                 seen_at TEXT NOT NULL DEFAULT (datetime('now'))
             )"""
         )
-        # Migrate older databases that predate the seen_at column.
-        cols = [row[1] for row in self.conn.execute("PRAGMA table_info(seen)")]
-        if "seen_at" not in cols:
-            self.conn.execute("ALTER TABLE seen ADD COLUMN seen_at TEXT")
-            self.conn.execute("UPDATE seen SET seen_at = datetime('now') WHERE seen_at IS NULL")
         self.conn.commit()
 
     def isNew(self, guid: str) -> bool:
