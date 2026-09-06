@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 
 .venv/
-config/
+config/*
+!config/config.json.example
 logs/
 db/

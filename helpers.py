@@ -1,20 +1,42 @@
-import tomllib
+import json
 from pathlib import Path
+from typing import NamedTuple
 
-CONFIG_FILE = Path("config") / "config.toml"
+CONFIG_FILE = Path("config") / "config.json"
+DEFAULT_SAVE_PATH = "E:/Downloads/Light Novels"
 
-def loadQBConfig() -> tuple[str, int, str, str]:
-    with open(CONFIG_FILE, "rb") as f:
-        config = tomllib.load(f)
-        qbHost = config["qbittorrent"]["host"]
-        qbPort = config["qbittorrent"]["port"]
-        qbUser = config["qbittorrent"]["username"]
-        qbPass = config["qbittorrent"]["password"]
-        if not qbHost or not qbPort or not qbUser or not qbPass:
-            raise ValueError("Invalid or missing qBittorrent configuration in config.toml")
-        return qbHost, qbPort, qbUser, qbPass
+_config: dict | None = None
+
+
+class QBConfig(NamedTuple):
+    host: str
+    port: int
+    username: str
+    password: str
+
+
+def _load() -> dict:
+    global _config
+    if _config is None:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            _config = json.load(f)
+    return _config
+
+
+def loadQBConfig() -> QBConfig:
+    qb = _load().get("qbittorrent", {})
+    try:
+        cfg = QBConfig(qb["host"], int(qb["port"]), qb["username"], qb["password"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"Invalid or missing qBittorrent configuration in {CONFIG_FILE}") from e
+    if not all([cfg.host, cfg.port, cfg.username, cfg.password]):
+        raise ValueError(f"Invalid or missing qBittorrent configuration in {CONFIG_FILE}")
+    return cfg
+
 
 def getNyaaStartPage() -> int:
-    with open(CONFIG_FILE, "rb") as f:
-        config = tomllib.load(f)
-        return config["nyaa"].get("startPage", 1)
+    return _load().get("nyaa", {}).get("startPage", 1)
+
+
+def getSavePath() -> str:
+    return _load().get("download", {}).get("savePath", DEFAULT_SAVE_PATH)

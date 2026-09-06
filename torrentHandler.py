@@ -1,20 +1,28 @@
 import logging
-from pathlib import Path
 from qbittorrentapi import Client
-from helpers import loadQBConfig
+from qbittorrentapi.exceptions import APIError
+from helpers import loadQBConfig, getSavePath
 
-SAVE_PATH = Path("E:/Downloads") / "Light Novels"
 
 class QBHandler():
     def __init__(self):
-        qbHost, qbPort, qbUser, qbPass = loadQBConfig()
+        cfg = loadQBConfig()
         self.qb = Client(
-                host=qbHost,
-                port=qbPort,
-                username=qbUser,
-                password=qbPass
-            )
-    
-    def addToQB(self, magnet_url: str, title: str):
-        logging.info(f"Adding to qBittorrent: {title}")
-        self.qb.torrents_add(urls=magnet_url, save_path=str(SAVE_PATH))
+            host=cfg.host,
+            port=cfg.port,
+            username=cfg.username,
+            password=cfg.password,
+        )
+        self.savePath = getSavePath()
+
+    def addToQB(self, magnet_url: str, title: str) -> bool:
+        logging.debug(f"Adding to qBittorrent: {title}")
+        try:
+            result = self.qb.torrents_add(urls=magnet_url, save_path=self.savePath)
+        except APIError as e:
+            logging.error(f"qBittorrent error adding '{title}': {e}")
+            return False
+        if str(result).strip() != "Ok.":
+            logging.error(f"qBittorrent rejected '{title}': {result}")
+            return False
+        return True

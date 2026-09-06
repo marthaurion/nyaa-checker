@@ -1,0 +1,14 @@
+{
+  "qbittorrent": {
+    "host": "localhost",
+    "port": 8080,
+    "username": "admin",
+    "password": ""
+  },
+  "nyaa": {
+    "startPage": 1
+  },
+  "download": {
+    "savePath": "E:/Downloads/Light Novels"
+  }
+}
