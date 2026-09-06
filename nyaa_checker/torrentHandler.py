@@ -1,7 +1,7 @@
 import logging
 from qbittorrentapi import Client
 from qbittorrentapi.exceptions import APIError
-from helpers import loadQBConfig, getSavePath
+from .helpers import loadQBConfig, getSavePath
 
 
 class QBHandler():

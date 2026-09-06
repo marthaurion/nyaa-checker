@@ -7,9 +7,9 @@ from logging.handlers import RotatingFileHandler
 import requests
 from bs4 import BeautifulSoup
 
-from lnTracker import LNTracker
-from torrentHandler import QBHandler
-from helpers import getNyaaStartPage
+from nyaa_checker.lnTracker import LNTracker
+from nyaa_checker.torrentHandler import QBHandler
+from nyaa_checker.helpers import getNyaaStartPage
 
 # -------------------
 # CONFIG

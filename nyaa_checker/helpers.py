@@ -1,11 +1,11 @@
 import json
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 CONFIG_FILE = Path("config") / "config.json"
 DEFAULT_SAVE_PATH = "E:/Downloads/Light Novels"
 
-_config: dict | None = None
+_config: dict[str, Any] | None = None
 
 
 class QBConfig(NamedTuple):
@@ -15,11 +15,13 @@ class QBConfig(NamedTuple):
     password: str
 
 
-def _load() -> dict:
+def _load() -> dict[str, Any]:
     global _config
     if _config is None:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            _config = json.load(f)
+            data: dict[str, Any] = json.load(f)
+        _config = data
+        return data
     return _config
 
 
