@@ -1,0 +1,68 @@
+import json
+from pathlib import Path
+from typing import Any, NamedTuple
+
+CONFIG_FILE = Path("config") / "config.json"
+DEFAULT_SAVE_PATH = "E:/Downloads/Light Novels"
+
+_config: dict[str, Any] | None = None
+
+
+class QBConfig(NamedTuple):
+    host: str
+    port: int
+    username: str
+    password: str
+
+
+def _load() -> dict[str, Any]:
+    global _config
+    if _config is None:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            data: dict[str, Any] = json.load(f)
+        _config = data
+        return data
+    return _config
+
+
+def loadQBConfig() -> QBConfig:
+    qb = _load().get("qbittorrent", {})
+    try:
+        cfg = QBConfig(qb["host"], int(qb["port"]), qb["username"], qb["password"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"Invalid or missing qBittorrent configuration in {CONFIG_FILE}") from e
+    if not all([cfg.host, cfg.port, cfg.username, cfg.password]):
+        raise ValueError(f"Invalid or missing qBittorrent configuration in {CONFIG_FILE}")
+    return cfg
+
+
+def getNyaaStartPage() -> int:
+    return _load().get("nyaa", {}).get("startPage", 1)
+
+
+def getSavePath() -> str:
+    return _load().get("download", {}).get("savePath", DEFAULT_SAVE_PATH)
+
+
+ANIME_DEFAULTS: dict[str, Any] = {
+    "savePath": "",                     # required: where new episodes are saved
+    "showSubfolders": False,            # True: save to <savePath>/<show>; False: straight into savePath
+    "libraryPaths": [],                 # folders scanned (recursively) for episodes you already have;
+                                        # savePath is always included
+    "category": "Anime",
+    # Groups to download from, in tie-break order. A show's main group is the
+    # one of these with the most episodes; others in the list are backups.
+    # Groups not listed are only used for shows none of these release.
+    "mainGroups": ["SubsPlease", "Erai-raws", "ToonsHub", "Doomdos"],
+    "backupAfterHours": 1,              # wait this long for the main group before using a backup
+    "resolutions": ["720p", "1080p"],   # preference *within* a group
+    "resolutionWaitHours": 1,           # wait this long for a group's usual 720p before taking its 1080p
+    "excludedGroups": [],
+    "subsPleaseGraceDays": 7,           # days after premiere before a show counts as missing
+    "minPopularity": 1000,              # AniList users; below this a show goes in "Obscure"
+}
+
+
+def getAnimeConfig() -> dict[str, Any]:
+    """The optional "anime" section of config.json, merged over ANIME_DEFAULTS."""
+    return {**ANIME_DEFAULTS, **_load().get("anime", {})}

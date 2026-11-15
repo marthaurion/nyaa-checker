@@ -10,5 +10,26 @@
   },
   "download": {
     "savePath": "E:/Downloads/Light Novels"
+  },
+  "anime": {
+    "savePath": "G:/Anime",
+    "showSubfolders": false,
+    "libraryPaths": [],
+    "category": "Anime",
+    "mainGroups": [
+      "SubsPlease",
+      "Erai-raws",
+      "ToonsHub",
+      "Doomdos"
+    ],
+    "backupAfterHours": 1,
+    "resolutions": [
+      "720p",
+      "1080p"
+    ],
+    "resolutionWaitHours": 1,
+    "excludedGroups": [],
+    "subsPleaseGraceDays": 7,
+    "minPopularity": 1000
   }
 }

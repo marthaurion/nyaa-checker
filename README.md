@@ -39,17 +39,159 @@ Copy `config/config.json.example` to `config/config.json` and fill it in:
 ## Usage
 
 ```
-python main.py                 # crawl up to 30 pages
-python main.py --pages 5       # crawl fewer pages
-python main.py --keep-days 180 # prune DB entries older than 180 days this run
+python main.py                    # crawl up to 30 pages (same as `python main.py ln`)
+python main.py ln --pages 5       # crawl fewer pages
+python main.py ln --keep-days 180 # prune DB entries older than 180 days this run
 ```
+
+`main.py` runs both trackers: `python main.py ln ...` for light novels (the
+default when no command is given) and `python main.py anime ...` for anime
+(see below).
 
 On every run the database is pruned of entries older than `--keep-days`
 (default 365). This is safe because only recent pages are ever re-scraped, so a
 pruned entry cannot reappear.
 
-Edit `KEYWORDS` in `main.py` to change which publisher tags are matched.
+Edit `KEYWORDS` in `nyaa_checker/ln/scraper.py` to change which publisher tags are matched.
 
 The console shows page progress and any warnings/errors. A full record of every
 queued torrent goes to `logs/output.log` for later review; each run starts a
 fresh file and the previous run is kept as `logs/output.log.1`.
+
+---
+
+# Anime tracker (`main.py anime`)
+
+Finds this season's anime that **SubsPlease doesn't carry** (Netflix, Prime
+Video, OceanVeil and similar exclusives), lets you follow the ones you want, and
+downloads new episodes from other Nyaa groups (Erai-raws, ToonsHub, ...) into
+qBittorrent.
+
+How it decides what's missing: it pulls every JP TV/ONA show for the season
+from AniList, plus shows still airing that started in the last ~9 months, and
+compares them with the SubsPlease schedule. A show only counts as "not on
+SubsPlease" once it has been airing for `subsPleaseGraceDays` (default 7), so
+running `refresh` regularly sorts the early-season unknowns out by itself.
+Once a show is matched to SubsPlease it stays matched.
+
+## Usage
+
+```
+python main.py anime refresh --open        # update catalogue, write + open anime_catalog.html
+python main.py anime list                  # same list in the terminal (--all for everything)
+python main.py anime follow 189123         # follow by AniList id (shown on the page / in list)
+python main.py anime follow blue box       # ...or by part of a title
+python main.py anime follow 191656 --from 5            # skip episodes 1-4
+python main.py anime follow 195516 --offset 48         # override the earlier-seasons episode count
+python main.py anime follow 12345 --search "Some Name" # custom Nyaa search if titles don't find it
+python main.py anime unfollow 189123
+python main.py anime check --dry-run       # show what would be downloaded
+python main.py anime check                 # add new episodes to qBittorrent
+python main.py anime refresh --season winter --year 2027   # look at another season
+python main.py anime refresh --next        # also include next season (useful in Dec/Mar/Jun/Sep)
+```
+
+`anime_catalog.html` is a static file, so no server is needed: open it straight
+from disk. Each card shows the AniList user score (★, out of 100), which
+streaming services have the show, and the Nyaa groups that have released it
+(most episodes first, up to four). Each card also has a copyable
+follow/unfollow command. Followed shows are listed first, under Following.
+
+## Download rules
+
+Each show gets a **main group**: whichever of `mainGroups` has released the
+most episodes of it, with ties going to the earlier group in the list. Only
+groups in `mainGroups` are used. Any other group is used only for a show none
+of them release (e.g. Umayuru, which only Bird releases).
+
+For each new episode:
+
+1. **Main group first, at any resolution.** If the main group has released
+   it, that release is used. If its only upload so far is 1080p but it
+   normally uploads 720p for this show, the script waits up to
+   `resolutionWaitHours` for the 720p. If the group never uploads 720p for the
+   show (e.g. Erai-raws' Netflix shows), its 1080p is taken right away. A 720p
+   from another group never beats the main group's release.
+2. **Backup after a wait.** If the main group hasn't released the episode
+   `backupAfterHours` after anyone else did, the script downloads another main
+   group's release, chosen by `mainGroups` order and then resolution.
+3. **Main group release when it arrives.** If an episode was downloaded as a
+   backup, the main group's release is downloaded as well once it's out, so
+   you get both. Episodes you already had from other groups before following
+   are left alone.
+
+Within a group: `resolutions` order, then subbed-only over dual-audio, then
+trusted uploaders, then seeders. Batches and releases uploaded before the
+show's premiere are ignored.
+
+The first search uses the show's titles. Then each main group found gets its
+own search (`SubsPlease Kusuriya no Hitorigoto`), because Nyaa's RSS only
+returns the newest 75 results. Without that search, groups that upload three
+resolutions per episode would lose their older episodes from the count.
+- New episodes go straight into `savePath` (or `<savePath>/<show>` with
+  `showSubfolders`), in the `category` qBittorrent category (created
+  automatically).
+
+## Episodes you already have
+
+Before downloading, `check` scans `savePath` and any `libraryPaths`
+recursively and skips episodes it finds there. Files are matched by **file
+name**, not folder, so it doesn't matter how the folders are named or
+arranged. For example, unwatched episodes can sit in the root while watched
+ones live in show folders, and an S1 folder can also hold S2 files. The only
+requirement is that files keep their release names (`[Group] Title - 05 ...`).
+Files older than a show's premiere are ignored, since they're from an earlier
+season.
+
+Some groups (SubsPlease especially) keep counting across seasons, so
+*Kusuriya no Hitorigoto S3* ep 1 is released as `- 49`. On a show's first
+check, the script adds up the earlier seasons' episodes on AniList (48 here)
+and converts those numbers to season numbering. If AniList gets it wrong, set
+it yourself with `python main.py anime follow <id> --offset 48`.
+
+## Config (`"anime"` section of `config/config.json`)
+
+Only `savePath` is required; everything else has a default. See
+`config/config.json.example`.
+
+| key | default | meaning |
+|---|---|---|
+| `savePath` | *(required)* | where new episodes are saved |
+| `showSubfolders` | `false` | save to `<savePath>/<show>` instead of `savePath` itself |
+| `libraryPaths` | `[]` | extra folders to scan for episodes you already have (`savePath` is always scanned) |
+| `category` | `Anime` | qBittorrent category |
+| `mainGroups` | `SubsPlease, Erai-raws, ToonsHub, Doomdos` | groups to download from; order breaks ties and ranks backups |
+| `backupAfterHours` | `1` | wait for the main group before downloading a backup |
+| `resolutions` | `["720p", "1080p"]` | preference order within a group |
+| `resolutionWaitHours` | `1` | wait for a group's usual 720p before taking its 1080p |
+| `excludedGroups` | `[]` | never download from these |
+| `subsPleaseGraceDays` | `7` | days after premiere before a show counts as missing |
+| `minPopularity` | `1000` | AniList users; below this a show is filed under "Obscure" |
+
+## Scheduling (Windows Task Scheduler)
+
+Run `refresh` once a day and `check` every hour or two, using the venv's
+Python with the project folder as the working directory:
+
+```
+schtasks /Create /TN "Anime catalog refresh" /SC DAILY /ST 09:00 /TR "\"C:\Users\marth\Documents\workspace\nyaa checker\.venv\Scripts\pythonw.exe\" \"C:\Users\marth\Documents\workspace\nyaa checker\main.py\" anime refresh"
+schtasks /Create /TN "Anime episode check" /SC HOURLY /MO 2 /TR "\"C:\Users\marth\Documents\workspace\nyaa checker\.venv\Scripts\pythonw.exe\" \"C:\Users\marth\Documents\workspace\nyaa checker\main.py\" anime check"
+```
+
+Logs go to `logs/anime.log`.
+
+## Project layout
+
+```
+main.py                    entry point for both trackers
+nyaa_checker/
+  shared/                  config, qBittorrent client, logging
+  ln/                      light-novel tracker (scraper.py, tracker.py)
+  anime/                   anime tracker
+    cli.py                 `main.py anime` commands
+    sources.py             AniList, SubsPlease and Nyaa RSS fetchers
+    match.py               title normalisation and release-name parsing
+    downloader.py          finding releases and picking one per episode
+    library.py             scanning the library for episodes you already have
+    db.py, report.py       SQLite store and the HTML catalog
+```

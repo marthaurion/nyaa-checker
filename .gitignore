@@ -7,3 +7,5 @@ config/*
 !config/config.json.example
 logs/
 db/
+
+anime_catalog.html

@@ -3,7 +3,7 @@ import logging
 from collections.abc import Mapping
 from qbittorrentapi import Client
 from qbittorrentapi.exceptions import APIError
-from .helpers import loadQBConfig, getSavePath
+from .config import loadQBConfig, getSavePath
 
 
 class QBHandler():
@@ -17,10 +17,16 @@ class QBHandler():
         )
         self.savePath = getSavePath()
 
-    def addToQB(self, magnet_url: str, title: str) -> bool:
+    def addToQB(self, magnet_url: str, title: str, save_path: str | None = None,
+                category: str | None = None) -> bool:
+        """Add a magnet or .torrent URL. save_path defaults to the light-novel path."""
         logging.debug(f"Adding to qBittorrent: {title}")
         try:
-            result = self.qb.torrents_add(urls=magnet_url, save_path=self.savePath)
+            result = self.qb.torrents_add(
+                urls=magnet_url,
+                save_path=save_path or self.savePath,
+                category=category or None,
+            )
         except APIError as e:
             logging.error(f"qBittorrent error adding '{title}': {type(e).__name__} {e}")
             return False
@@ -28,6 +34,16 @@ class QBHandler():
             logging.error(f"qBittorrent rejected '{title}': {result}")
             return False
         return True
+
+    def ensureCategory(self, category: str) -> None:
+        """Create a qBittorrent category if it doesn't exist yet."""
+        if not category:
+            return
+        try:
+            if category not in self.qb.torrents_categories():
+                self.qb.torrents_create_category(name=category)
+        except APIError as e:
+            logging.warning(f"Could not create qBittorrent category '{category}': {e}")
 
     @staticmethod
     def _addSucceeded(result) -> bool:

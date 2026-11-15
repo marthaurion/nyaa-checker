@@ -1,0 +1,411 @@
+"""Anime tracker: catalogue seasonal anime (flagging what SubsPlease doesn't
+carry), follow shows, and download new episodes into qBittorrent.
+
+    python main.py anime refresh            # update catalogue + write anime_catalog.html
+    python main.py anime list               # print shows not on SubsPlease
+    python main.py anime follow <id|title>  # start following a show
+    python main.py anime unfollow <id>
+    python main.py anime check              # download new episodes of followed shows
+"""
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
+
+from ..shared.config import getAnimeConfig
+from ..shared.logs import setupLogging
+from ..shared.torrentHandler import QBHandler
+from .db import MISSING, ON_SUBSPLEASE, PENDING, UPCOMING, AnimeDB, allTitles, classify
+from .downloader import (
+    chooseRelease, episodeCandidates, findReleases, groupsAvailable, mainGroupRelease, planShow,
+)
+from .library import episodesOnDisk, scanLibrary
+from .match import canon, looseMatch, safeFolderName, titlesMatch
+from .report import OBSCURE, writeReport
+from .sources import (
+    NYAA_DELAY, fetchAniList, fetchPrequelEpisodeTotal, fetchSubsPleaseTitles, makeSession,
+)
+
+SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
+PROBE_MAX_AGE = timedelta(hours=20)
+CARRY_OVER_DAYS = 270  # still-airing shows that started this recently count as "this season"
+
+
+def currentSeason(today: date | None = None) -> tuple[str, int]:
+    today = today or date.today()
+    return SEASONS[(today.month - 1) // 3], today.year
+
+
+def nextSeason(season: str, year: int) -> tuple[str, int]:
+    i = SEASONS.index(season)
+    return (SEASONS[0], year + 1) if i == 3 else (SEASONS[i + 1], year)
+
+
+def carryOverCutoff() -> date:
+    return date.today() - timedelta(days=CARRY_OVER_DAYS)
+
+
+def reportRows(db: AnimeDB, season: str, year: int, followed: set[int]):
+    """Shows for this season, recent shows still airing, and everything followed."""
+    cutoff = carryOverCutoff().isoformat()
+    return [r for r in db.shows()
+            if (r["season"] == season and r["year"] == year)
+            or (r["status"] == "RELEASING" and (r["start_date"] or "") >= cutoff)
+            or r["anilist_id"] in followed]
+
+
+def bucketFor(cfg: dict, followed: set[int]):
+    """Returns a function mapping a show to its catalog section."""
+    def bucketOf(row) -> str:
+        if row["anilist_id"] in followed:
+            return "following"
+        state = classify(row, cfg["subsPleaseGraceDays"])
+        if state != ON_SUBSPLEASE and (row["popularity"] or 0) < cfg["minPopularity"]:
+            return OBSCURE
+        return state
+    return bucketOf
+
+
+def writeCatalog(db: AnimeDB, season: str, year: int, cfg: dict) -> Path:
+    followed = db.followedIDs()
+    counts = {r["anilist_id"]: len(db.downloadedEpisodes(r["anilist_id"])) for r in db.follows()}
+    return writeReport(reportRows(db, season, year, followed), followed, counts,
+                       bucketFor(cfg, followed), f"{season.title()} {year}")
+
+
+def matchSubsPlease(db: AnimeDB, spTitles: list[str]) -> int:
+    """Link shows to SubsPlease schedule entries. A strict pass first (season
+    numbers must agree), then a loose pass for names like 'Kusuriya no
+    Hitorigoto' that SubsPlease uses for whichever season is airing now."""
+    allRows = db.shows()
+    already = {r["subsplease_title"] for r in allRows if r["subsplease_title"]}
+    rows = [r for r in allRows if not r["subsplease_title"]]
+    titlesOf = {r["anilist_id"]: [c for c in (canon(t) for t in allTitles(r)) if c] for r in rows}
+    linked: set[int] = set()
+    unmatched = []
+    for spTitle in spTitles:
+        if spTitle in already:
+            continue
+        spC = canon(spTitle)
+        hit = next((r for r in rows if r["anilist_id"] not in linked
+                    and any(titlesMatch(spC, t) for t in titlesOf[r["anilist_id"]])), None)
+        if hit:
+            db.setSubsPlease(hit["anilist_id"], spTitle)
+            linked.add(hit["anilist_id"])
+        else:
+            unmatched.append(spTitle)
+
+    for spTitle in unmatched:
+        spC = canon(spTitle)
+        best, bestKey = None, (0, 0)
+        for r in rows:
+            if r["anilist_id"] in linked or r["status"] not in ("RELEASING", "NOT_YET_RELEASED"):
+                continue
+            score = max((looseMatch(spC, t) for t in titlesOf[r["anilist_id"]]), default=0)
+            key = (score, r["popularity"] or 0)
+            if score and key > bestKey:
+                best, bestKey = r, key
+        if best:
+            db.setSubsPlease(best["anilist_id"], spTitle)
+            linked.add(best["anilist_id"])
+            logging.info(f"Loosely matched SubsPlease '{spTitle}' -> {best['romaji']}")
+        else:
+            logging.info(f"SubsPlease show not found on AniList: {spTitle}")
+    db.commit()
+    return len(linked)
+
+
+# ---------------------------------------------------------------- refresh
+def cmdRefresh(args) -> None:
+    cfg = getAnimeConfig()
+    season, year = (args.season.upper(), args.year) if args.season else currentSeason()
+    session = makeSession()
+    db = AnimeDB()
+    try:
+        print(f"Fetching {season.title()} {year} from AniList...")
+        media = {m["id"]: m for m in fetchAniList(session, season=season, year=year)}
+        if args.next:
+            ns, ny = nextSeason(season, year)
+            print(f"Fetching {ns.title()} {ny} from AniList...")
+            media.update({m["id"]: m for m in fetchAniList(session, season=ns, year=ny)})
+        print("Fetching currently-airing carry-overs from AniList...")
+        cutoff = int(carryOverCutoff().strftime("%Y%m%d"))
+        for m in fetchAniList(session, status="RELEASING", startedAfter=cutoff):
+            media.setdefault(m["id"], m)
+        for m in media.values():
+            db.upsertShow(m)
+        db.commit()
+
+        print("Fetching SubsPlease schedule...")
+        spTitles = fetchSubsPleaseTitles(session)
+        matched = matchSubsPlease(db, spTitles)
+        logging.info(f"Matched {matched} new show(s) to SubsPlease ({len(spTitles)} on schedule)")
+
+        followed = db.followedIDs()
+        bucketOf = bucketFor(cfg, followed)
+        rows = reportRows(db, season, year, followed)
+        if not args.no_probe:
+            now = datetime.now(timezone.utc)
+            toProbe = [r for r in rows
+                       if bucketOf(r) in (MISSING, "following")
+                       and (args.reprobe or not r["probed_at"]
+                            or now - datetime.fromisoformat(r["probed_at"]).replace(tzinfo=timezone.utc) > PROBE_MAX_AGE)]
+            for i, row in enumerate(toProbe, 1):
+                print(f"Checking Nyaa {i}/{len(toProbe)}: {row['romaji']}")
+                found = findReleases(session, row, None, cfg["excludedGroups"])
+                db.setProbe(row["anilist_id"], groupsAvailable(found))
+                db.commit()
+                time.sleep(NYAA_DELAY)
+
+        counts = {k: 0 for k in (ON_SUBSPLEASE, MISSING, PENDING, UPCOMING, OBSCURE, "following")}
+        for r in reportRows(db, season, year, followed):
+            counts[bucketOf(r)] += 1
+        path = writeCatalog(db, season, year, cfg)
+    finally:
+        db.close()
+
+    summary = (f"{counts[MISSING]} not on SubsPlease, {counts[PENDING]} too early to tell, "
+               f"{counts[UPCOMING]} not started, {counts[OBSCURE]} obscure, "
+               f"{counts[ON_SUBSPLEASE]} on SubsPlease, {counts['following']} followed")
+    print(f"Done. {summary}.\nCatalog: {path.resolve()}")
+    logging.info(summary)
+    if args.open:
+        os.startfile(path.resolve())  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------- list
+def cmdList(args) -> None:
+    cfg = getAnimeConfig()
+    season, year = currentSeason()
+    db = AnimeDB()
+    try:
+        followed = db.followedIDs()
+        rows = reportRows(db, season, year, followed)
+        if not rows:
+            print("Catalogue is empty. Run: python main.py anime refresh")
+            return
+        bucketOf = bucketFor(cfg, followed)
+        wanted = [("Following", "following"), ("Not on SubsPlease", MISSING), ("Too early to tell", PENDING)]
+        if args.all:
+            wanted += [("Not started yet", UPCOMING), ("Obscure", OBSCURE), ("On SubsPlease", ON_SUBSPLEASE)]
+        for heading, key in wanted:
+            group = [r for r in rows if bucketOf(r) == key]
+            if not group:
+                continue
+            print(f"\n{heading} ({len(group)})")
+            for r in group:
+                streaming = ", ".join(json.loads(r["streaming"] or "[]")) or "-"
+                nyaa = json.loads(r["nyaa_groups"]) if r["nyaa_groups"] else None
+                nyaaText = "" if nyaa is None else f"  nyaa: {', '.join(nyaa[:3]) or 'none yet'}"
+                eng = f" / {r['english']}" if r["english"] and r["english"] != r["romaji"] else ""
+                score = f"{r['score']:>3}%" if r["score"] else "  -"
+                print(f"  {r['anilist_id']:>7}  {score}  {r['romaji']}{eng}  [{streaming}]{nyaaText}")
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------- follow
+def resolveShow(db: AnimeDB, target: str):
+    if target.isdigit():
+        row = db.show(int(target))
+        if not row:
+            sys.exit(f"No show with AniList id {target} in the catalogue (run refresh first).")
+        return row
+    rows = db.findShows(target)
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        sys.exit(f"No show matching '{target}'.")
+    print(f"'{target}' matches several shows; use the id:")
+    for r in rows:
+        print(f"  {r['anilist_id']:>7}  {r['romaji']}" + (f" / {r['english']}" if r["english"] else ""))
+    sys.exit(1)
+
+
+def cmdFollow(args) -> None:
+    db = AnimeDB()
+    try:
+        row = resolveShow(db, " ".join(args.show))
+        db.follow(row["anilist_id"], args.from_episode, args.search, args.offset)
+        print(f"Following {row['romaji']} from episode {args.from_episode}"
+              + (f" (searching Nyaa for '{args.search}')" if args.search else "") + ".")
+        if row["subsplease_title"]:
+            print(f"Note: SubsPlease carries this as '{row['subsplease_title']}'.")
+    finally:
+        db.close()
+
+
+def cmdUnfollow(args) -> None:
+    db = AnimeDB()
+    try:
+        row = resolveShow(db, " ".join(args.show))
+        print(f"Unfollowed {row['romaji']}." if db.unfollow(row["anilist_id"])
+              else f"You weren't following {row['romaji']}.")
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------- check
+def cmdCheck(args) -> None:
+    cfg = getAnimeConfig()
+    savePath = cfg["savePath"].rstrip("/\\")
+    if not savePath:
+        sys.exit('Set "savePath" in the "anime" section of config/config.json (see README).')
+    roots = list(dict.fromkeys([savePath] + list(cfg["libraryPaths"])))
+    library = scanLibrary(roots)
+    logging.info(f"Scanned {len(library)} episode file(s) in {', '.join(roots)}")
+    db = AnimeDB()
+    session = makeSession()
+    qb: QBHandler | None = None
+    if not args.dry_run:
+        qb = QBHandler()
+        qb.ensureCategory(cfg["category"])
+
+    added = 0
+    try:
+        follows = db.follows()
+        if not follows:
+            print("Not following anything. Use: python main.py anime follow <id>")
+            return
+        for i, f in enumerate(follows):
+            if i:
+                time.sleep(NYAA_DELAY)
+            aid = f["anilist_id"]
+            name = f["romaji"] or f["english"]
+            found = findReleases(session, f, f["search"], cfg["excludedGroups"], cfg["mainGroups"])
+            db.setProbe(aid, groupsAvailable(found))
+            db.commit()
+            offset = f["ep_offset"]
+            if offset is None:
+                try:
+                    offset = fetchPrequelEpisodeTotal(session, aid)
+                except requests.RequestException as e:
+                    logging.warning(f"Couldn't look up earlier seasons of {name}: {e}")
+                if offset is not None:
+                    db.setOffset(aid, offset)
+                    logging.info(f"{name}: earlier seasons have {offset} episode(s)")
+            onDisk = episodesOnDisk(f, f["search"], library, offset)
+            have = db.downloadedEpisodes(aid) | set(onDisk)
+            byEp = episodeCandidates(found, offset, f["episodes"])
+            plan = planShow(byEp, cfg["mainGroups"])
+            mainLower = (plan.mainGroup or "").lower()
+            if args.dry_run:
+                pool = ", ".join(sorted(plan.pool - {mainLower})) or "none"
+                print(f"{name}: main group {plan.mainGroup or '-'}"
+                      + (" (no main group has it, using any)" if plan.fallback and plan.mainGroup else "")
+                      + f"; backups: {pool}"
+                      + (f"; on disk: {', '.join(str(e) for e in sorted(onDisk))}" if onDisk else ""))
+            # Episodes we only have as another group's release, waiting for the
+            # main group's (files you already had from other groups don't count).
+            upgrades = {ep for ep in db.backupOnlyEpisodes(aid) if mainLower not in onDisk.get(ep, set())}
+
+            todo = sorted(ep for ep in byEp if ep >= f["from_episode"] and (ep not in have or ep in upgrades))
+            if not todo:
+                latest = max(have) if have else None
+                print(f"{name}: nothing new" + (f" (have up to ep {latest})" if latest else ""))
+                continue
+            folder = f"{savePath}/{safeFolderName(name)}" if cfg["showSubfolders"] else savePath
+            for ep in todo:
+                if ep in upgrades:
+                    cand, reason = mainGroupRelease(byEp[ep], plan, cfg)
+                    isBackup, verb = False, "main-group release of"
+                else:
+                    cand, isBackup, reason = chooseRelease(byEp[ep], plan, cfg)
+                    verb = "backup for" if isBackup else ""
+                if not cand:
+                    if ep not in upgrades:  # an unfinished upgrade isn't news every run
+                        print(f"{name} ep {ep}: not yet, {reason}")
+                    logging.info(f"{name} ep {ep}: not yet, {reason}")
+                    continue
+                title = cand.release.title
+                label = f"{name} ep {ep}" + (f" ({verb.split(' ')[0]})" if verb else "")
+                if qb is None:  # dry run
+                    print(f"{label}: would add {title}")
+                    continue
+                if qb.addToQB(cand.release.link, title, save_path=folder, category=cfg["category"]):
+                    db.markDownloaded(aid, ep, title, cand.release.guid, cand.parsed.resolution,
+                                      cand.parsed.group, isBackup)
+                    added += 1
+                    print(f"{label}: added {title}")
+                    logging.info(f"Queued {verb + ' ' if verb else ''}ep {ep}: {title} ({cand.release.guid}) -> {folder}")
+    finally:
+        db.close()
+    if not args.dry_run:
+        season, year = currentSeason()
+        db = AnimeDB()
+        try:
+            writeCatalog(db, season, year, cfg)
+        finally:
+            db.close()
+    print(f"Done. Added {added} episode(s).")
+    logging.info(f"Done. Added {added} episode(s).")
+
+
+# ---------------------------------------------------------------- report
+def cmdReport(args) -> None:
+    cfg = getAnimeConfig()
+    season, year = currentSeason()
+    db = AnimeDB()
+    try:
+        path = writeCatalog(db, season, year, cfg)
+    finally:
+        db.close()
+    print(f"Catalog: {path.resolve()}")
+    if not args.no_open:
+        os.startfile(path.resolve())  # type: ignore[attr-defined]
+
+
+def addArguments(parser: argparse.ArgumentParser) -> None:
+    """Register the `anime` sub-commands on main.py's `anime` parser."""
+    sub = parser.add_subparsers(dest="animeCommand", required=True, metavar="COMMAND")
+
+    p = sub.add_parser("refresh", help="update the catalogue from AniList + SubsPlease")
+    p.add_argument("--season", choices=[s.lower() for s in SEASONS], help="default: current season")
+    p.add_argument("--year", type=int, default=date.today().year)
+    p.add_argument("--next", action="store_true", help="also include the following season")
+    p.add_argument("--no-probe", action="store_true", help="skip checking Nyaa for missing shows")
+    p.add_argument("--reprobe", action="store_true", help="re-check Nyaa even if checked recently")
+    p.add_argument("--open", action="store_true", help="open the catalog page afterwards")
+    p.set_defaults(func=cmdRefresh)
+
+    p = sub.add_parser("list", help="print shows not on SubsPlease")
+    p.add_argument("--all", action="store_true", help="include upcoming and SubsPlease shows")
+    p.set_defaults(func=cmdList)
+
+    p = sub.add_parser("follow", help="follow a show (AniList id or part of its title)")
+    p.add_argument("show", nargs="+")
+    p.add_argument("--from", dest="from_episode", type=int, default=1, help="first episode to download (default 1)")
+    p.add_argument("--search", help="custom Nyaa search term if the titles don't find it")
+    p.add_argument("--offset", type=int,
+                   help="episodes in earlier seasons, for groups that keep counting "
+                        "(default: looked up on AniList)")
+    p.set_defaults(func=cmdFollow)
+
+    p = sub.add_parser("unfollow", help="stop following a show")
+    p.add_argument("show", nargs="+")
+    p.set_defaults(func=cmdUnfollow)
+
+    p = sub.add_parser("check", help="download new episodes of followed shows")
+    p.add_argument("--dry-run", action="store_true", help="show what would be added without adding")
+    p.set_defaults(func=cmdCheck)
+
+    p = sub.add_parser("report", help="rewrite and open the catalog page")
+    p.add_argument("--no-open", action="store_true")
+    p.set_defaults(func=cmdReport)
+
+    parser.set_defaults(run=run)
+
+
+def run(args: argparse.Namespace) -> None:
+    setupLogging("anime.log")
+    try:
+        args.func(args)
+    except requests.RequestException as e:
+        logging.error(f"Network error: {e}")
+        sys.exit(1)
