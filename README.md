@@ -78,6 +78,7 @@ Once a show is matched to SubsPlease it stays matched.
 
 ```
 python main.py anime refresh --open        # update catalogue, write + open anime_catalog.html
+python main.py anime open                  # open the catalog page
 python main.py anime list                  # same list in the terminal (--all for everything)
 python main.py anime follow 189123         # follow by AniList id (shown on the page / in list)
 python main.py anime follow blue box       # ...or by part of a title
@@ -99,8 +100,8 @@ follow/unfollow command. Followed shows are listed first, under Following.
 
 `follow`, `unfollow` and `check` rewrite the page from the local database
 straight away (no network). Only `refresh` fetches new shows, scores and the
-SubsPlease schedule. `python main.py anime report` rewrites and opens the page
-by hand.
+SubsPlease schedule. `python main.py anime open` opens the page in your
+browser.
 
 ## Download rules
 

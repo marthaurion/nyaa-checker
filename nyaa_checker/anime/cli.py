@@ -404,8 +404,9 @@ def addArguments(parser: argparse.ArgumentParser) -> None:
     p.add_argument("--dry-run", action="store_true", help="show what would be added without adding")
     p.set_defaults(func=cmdCheck)
 
-    p = sub.add_parser("report", help="rewrite and open the catalog page")
-    p.add_argument("--no-open", action="store_true")
+    p = sub.add_parser("open", aliases=["report"],
+                       help="open the catalog page in your browser (rewritten from the local database first)")
+    p.add_argument("--no-open", action="store_true", help="just rewrite the page")
     p.set_defaults(func=cmdReport)
 
     parser.set_defaults(run=run)
