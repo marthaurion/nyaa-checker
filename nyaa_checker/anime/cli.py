@@ -237,6 +237,7 @@ def cmdFollow(args) -> None:
               + (f" (searching Nyaa for '{args.search}')" if args.search else "") + ".")
         if row["subsplease_title"]:
             print(f"Note: SubsPlease carries this as '{row['subsplease_title']}'.")
+        rewriteCatalog(db)
     finally:
         db.close()
 
@@ -247,8 +248,16 @@ def cmdUnfollow(args) -> None:
         row = resolveShow(db, " ".join(args.show))
         print(f"Unfollowed {row['romaji']}." if db.unfollow(row["anilist_id"])
               else f"You weren't following {row['romaji']}.")
+        rewriteCatalog(db)
     finally:
         db.close()
+
+
+def rewriteCatalog(db: AnimeDB) -> None:
+    """Re-render the page from what's already in the database (no network),
+    so the Following section reflects a follow/unfollow straight away."""
+    season, year = currentSeason()
+    writeCatalog(db, season, year, getAnimeConfig())
 
 
 # ---------------------------------------------------------------- check

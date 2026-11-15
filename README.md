@@ -97,6 +97,11 @@ streaming services have the show, and the Nyaa groups that have released it
 (most episodes first, up to four). Each card also has a copyable
 follow/unfollow command. Followed shows are listed first, under Following.
 
+`follow`, `unfollow` and `check` rewrite the page from the local database
+straight away (no network). Only `refresh` fetches new shows, scores and the
+SubsPlease schedule. `python main.py anime report` rewrites and opens the page
+by hand.
+
 ## Download rules
 
 Each show gets a **main group**: whichever of `mainGroups` has released the
