@@ -48,17 +48,17 @@ def scanLibrary(roots: list[str]) -> list[LibraryFile]:
 
 
 def episodesOnDisk(show: sqlite3.Row, customSearch: str | None, library: list[LibraryFile],
-                   offset: int | None = None) -> dict[int, set[str]]:
-    """Season episode number -> lower-cased groups of the files that have it.
-    Files older than the show's premiere are ignored (they'd be an earlier
-    season with the same name); absolute numbers are converted with `offset`."""
+                   offset: int | None = None) -> dict[int, list[LibraryFile]]:
+    """Season episode number -> the files that have it. Files older than the
+    show's premiere are ignored (they'd be an earlier season with the same
+    name); absolute numbers are converted with `offset`."""
     targets = showTargets(show, customSearch)
     notBefore = notBeforeFor(show)
-    found: dict[int, set[str]] = {}
+    found: dict[int, list[LibraryFile]] = {}
     for f in library:
         if notBefore and f.modified < notBefore:
             continue
         if f.parsed.episode is not None and nameMatches(f.parsed, targets):
             ep = seasonEpisode(f.parsed.episode, offset, show["episodes"])
-            found.setdefault(ep, set()).add(f.parsed.group.lower())
+            found.setdefault(ep, []).append(f)
     return found

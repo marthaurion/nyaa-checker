@@ -149,6 +149,13 @@ requirement is that files keep their release names (`[Group] Title - 05 ...`).
 Files older than a show's premiere are ignored, since they're from an earlier
 season.
 
+Every episode found on disk is also recorded in `db/anime.db`, next to the
+ones `check` downloaded. So the database alone knows what you have. To use the
+tracker on another PC (e.g. while travelling), copy `db/anime.db` over and set
+that PC's `savePath` in its `config/config.json`. Only episodes newer than the
+database's record will be downloaded there. Copy `anime.db` back afterwards
+(or let the main PC re-download them).
+
 Some groups (SubsPlease especially) keep counting across seasons, so
 *Kusuriya no Hitorigoto S3* ep 1 is released as `- 49`. On a show's first
 check, the script adds up the earlier seasons' episodes on AniList (48 here)

@@ -63,6 +63,7 @@ class AnimeDB:
         episode INTEGER NOT NULL,
         release_title TEXT, guid TEXT NOT NULL, resolution TEXT, group_name TEXT,
         is_backup INTEGER NOT NULL DEFAULT 0,  -- 1 = another group's release, used while waiting for the main group
+        source TEXT NOT NULL DEFAULT 'qbittorrent',  -- 'qbittorrent' (sent by check) or 'disk' (found in the library)
         added_at TEXT NOT NULL DEFAULT (datetime('now')),
         PRIMARY KEY (anilist_id, episode, guid)
     )"""
@@ -82,6 +83,8 @@ class AnimeDB:
             )
             self.conn.execute("DROP TABLE downloads")
             self.conn.execute("ALTER TABLE downloads_new RENAME TO downloads")
+        elif "source" not in cols:
+            self.conn.execute("ALTER TABLE downloads ADD COLUMN source TEXT NOT NULL DEFAULT 'qbittorrent'")
         self.conn.commit()
 
     # ---- shows -------------------------------------------------------------
@@ -192,11 +195,23 @@ class AnimeDB:
             out.setdefault(ep, set()).add((group or "").lower())
         return out
 
-    def backupOnlyEpisodes(self, anilistID: int) -> set[int]:
-        """Episodes where every download so far was a backup release."""
+    def backupEpisodes(self, anilistID: int) -> set[int]:
+        """Episodes that `check` downloaded a backup release for."""
         return {r[0] for r in self.conn.execute(
-            """SELECT episode FROM downloads WHERE anilist_id = ?
-               GROUP BY episode HAVING MIN(is_backup) = 1""", (anilistID,))}
+            "SELECT DISTINCT episode FROM downloads WHERE anilist_id = ? AND is_backup = 1", (anilistID,))}
+
+    def recordOnDisk(self, anilistID: int, episode: int, fileName: str,
+                     resolution: str | None, group: str) -> bool:
+        """Remember an episode found in the library, so the database alone
+        knows what you have (e.g. on a PC without the library). Returns True
+        if it wasn't recorded before."""
+        cur = self.conn.execute(
+            """INSERT OR IGNORE INTO downloads
+                   (anilist_id, episode, release_title, guid, resolution, group_name, source)
+               VALUES (?,?,?,?,?,?, 'disk')""",
+            (anilistID, episode, fileName, f"disk:{fileName}", resolution, group),
+        )
+        return cur.rowcount > 0
 
     def markDownloaded(self, anilistID: int, episode: int, title: str, guid: str,
                        resolution: str | None, group: str, isBackup: bool = False) -> None:

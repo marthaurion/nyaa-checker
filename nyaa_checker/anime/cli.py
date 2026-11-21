@@ -300,6 +300,15 @@ def cmdCheck(args) -> None:
                     db.setOffset(aid, offset)
                     logging.info(f"{name}: earlier seasons have {offset} episode(s)")
             onDisk = episodesOnDisk(f, f["search"], library, offset)
+            if not args.dry_run:
+                # Record what's on disk, so the database alone is enough on a PC
+                # without this library (copy db/anime.db over).
+                newlyRecorded = sum(
+                    db.recordOnDisk(aid, ep, lf.path.name, lf.parsed.resolution, lf.parsed.group)
+                    for ep, files in onDisk.items() for lf in files)
+                db.commit()
+                if newlyRecorded:
+                    logging.info(f"{name}: recorded {newlyRecorded} file(s) found on disk")
             have = db.downloadedEpisodes(aid) | set(onDisk)
             byEp = episodeCandidates(found, offset, f["episodes"])
             plan = planShow(byEp, cfg["mainGroups"])
@@ -310,9 +319,13 @@ def cmdCheck(args) -> None:
                       + (" (no main group has it, using any)" if plan.fallback and plan.mainGroup else "")
                       + f"; backups: {pool}"
                       + (f"; on disk: {', '.join(str(e) for e in sorted(onDisk))}" if onDisk else ""))
-            # Episodes we only have as another group's release, waiting for the
-            # main group's (files you already had from other groups don't count).
-            upgrades = {ep for ep in db.backupOnlyEpisodes(aid) if mainLower not in onDisk.get(ep, set())}
+            # Episodes `check` got as a backup and still lack the main group's
+            # release (on disk or recorded). Episodes you already had from other
+            # groups were never backups, so they don't count.
+            haveGroups = db.downloadedGroups(aid)
+            for ep, files in onDisk.items():
+                haveGroups.setdefault(ep, set()).update(lf.parsed.group.lower() for lf in files)
+            upgrades = {ep for ep in db.backupEpisodes(aid) if mainLower not in haveGroups.get(ep, set())}
 
             todo = sorted(ep for ep in byEp if ep >= f["from_episode"] and (ep not in have or ep in upgrades))
             if not todo:
