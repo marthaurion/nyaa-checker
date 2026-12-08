@@ -177,6 +177,10 @@ class SyncTest(unittest.TestCase):
             self.assertNotIn("Next Season Show", page)
             self.assertIn('action="/follow"', page)
             self.assertIn('href="/next"', page)
+            self.assertIn('rel="icon" type="image/png" href="/icon.png"', page)
+            icon = urllib.request.urlopen(base + "/favicon.ico")
+            self.assertEqual(icon.headers["Content-Type"], "image/png")
+            self.assertEqual(icon.read(4)[1:], b'PNG')
 
             data = urllib.parse.urlencode({"id": 1, "from": "4", "search": "", "offset": ""}).encode()
             page = urllib.request.urlopen(base + "/follow", data=data).read().decode()

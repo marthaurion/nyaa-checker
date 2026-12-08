@@ -1,5 +1,6 @@
 """Render the catalogue as one HTML page: a static file (no server needed), or
 the page `anime serve` shows, with Follow/Unfollow buttons instead of commands."""
+import base64
 import json
 import re
 import sqlite3
@@ -14,6 +15,7 @@ from .db import MISSING, ON_SUBSPLEASE, PENDING, UPCOMING
 OBSCURE = "obscure"
 
 REPORT_FILE = Path("anime_catalog.html")
+ICON_FILE = Path(__file__).resolve().parent / "static" / "icon.png"  # 512x512 PNG
 
 SECTIONS = [
     ("following", "Following", "Shows you follow. <code>python main.py anime check</code> downloads new episodes."),
@@ -211,6 +213,10 @@ def renderReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: 
             f'<details{isOpen}><summary>{heading} <span class="n">({len(cards)})</span></summary>'
             f'<p class="desc">{desc}</p><div class="grid">{"".join(cards)}</div></details>'
         )
+    if web is None:  # a file opened from disk: the icon goes inside it
+        iconHref = "data:image/png;base64," + base64.b64encode(ICON_FILE.read_bytes()).decode()
+    else:
+        iconHref = "/icon.png"
     if web is None:
         header = f"""<h1>Anime catalog: {escape(seasonLabel)}</h1>
 <p class="sub">Updated {datetime.now().strftime('%Y-%m-%d %H:%M')}. Run commands from the nyaa checker folder.</p>"""
@@ -219,7 +225,9 @@ def renderReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: 
     note = f'<p class="note">{escape(web.note)}</p>' if web is not None and web.note else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Anime Catalog</title><style>{_CSS}</style></head><body><main>
+<title>Anime Catalog</title>
+<link rel="icon" type="image/png" href="{iconHref}"><link rel="apple-touch-icon" href="{iconHref}">
+<style>{_CSS}</style></head><body><main>
 {header}
 {note}<input type="search" id="q" placeholder="Filter by title or service…">
 {''.join(sections)}

@@ -29,7 +29,7 @@ from ..shared.config import getAnimeConfig
 from . import sync
 from .cli import bucketFor, currentSeason, nextSeason, reportRows
 from .db import AnimeDB
-from .report import WebPage, renderReport
+from .report import ICON_FILE, WebPage, renderReport
 
 SYNC_EVERY = 30  # seconds between taking in Turso's copy when the page is viewed
 PAGES = ("/", "/next")
@@ -133,6 +133,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
+        if path in ("/icon.png", "/favicon.ico"):
+            data = ICON_FILE.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=604800")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+            return
         if path not in PAGES:
             self._send(HTTPStatus.NOT_FOUND, "Not found")
             return
