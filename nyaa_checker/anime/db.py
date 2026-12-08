@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import Any
 
 DB_FILE = Path("db") / "anime.db"
+# Follow changes are timestamped to the millisecond: with Turso, the newer
+# change wins, so a follow and an unfollow a second apart mustn't tie.
+NOW_MS = "strftime('%Y-%m-%d %H:%M:%f', 'now')"
 
 # Catalogue states, computed from stored data (see classify()).
 ON_SUBSPLEASE = "subsplease"
@@ -17,8 +20,14 @@ MISSING = "missing"        # airing for a while and still not on SubsPlease
 class AnimeDB:
     def __init__(self, path: Path = DB_FILE):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(path))
+        self.path = path
+        self.conn = sqlite3.connect(str(path), timeout=30)
         self.conn.row_factory = sqlite3.Row
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Create or update the schema. Runs again after Turso's copy is taken
+        in, in case it was written by an older version."""
         self.conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS shows (
@@ -56,7 +65,35 @@ class AnimeDB:
         if "ep_offset" not in followCols:
             # Episodes in earlier seasons; NULL = not looked up yet.
             self.conn.execute("ALTER TABLE follows ADD COLUMN ep_offset INTEGER")
+        if "unfollowed_at" not in followCols:
+            # Unfollowing keeps the row (unfollowed_at set), so an unfollow can
+            # be shared with other computers through Turso like any change.
+            self.conn.execute("ALTER TABLE follows ADD COLUMN unfollowed_at TEXT")
+        if "updated_at" not in followCols:
+            # When the user last followed/unfollowed/edited it; with Turso the
+            # newer change wins.
+            self.conn.execute("ALTER TABLE follows ADD COLUMN updated_at TEXT")
+            self.conn.execute("UPDATE follows SET updated_at = followed_at")
         self.conn.commit()
+        from . import sync
+        if sync.isConfigured():
+            sync.installOutbox(self.conn)
+
+    # ---- Turso (no-ops without a "turso" config section) -------------------
+    def syncStart(self, hold: bool = True) -> bool:
+        """Send unsent changes and take in Turso's copy. hold=True keeps the
+        sync lock until syncFinish() (for long commands)."""
+        from . import sync
+        took = sync.start(self.conn, hold)
+        if took:
+            self._migrate()
+        return took
+
+    def syncFinish(self) -> None:
+        """Send this command's changes."""
+        from . import sync
+        self.conn.commit()
+        sync.finish(self.conn)
 
     _DOWNLOADS_SQL = """CREATE TABLE {name} (
         anilist_id INTEGER NOT NULL,
@@ -158,29 +195,41 @@ class AnimeDB:
                offset: int | None = None) -> None:
         """offset=None keeps any stored offset (or leaves it to be looked up)."""
         self.conn.execute(
-            """INSERT INTO follows (anilist_id, from_episode, search, ep_offset) VALUES (?,?,?,?)
+            f"""INSERT INTO follows (anilist_id, from_episode, search, ep_offset, updated_at)
+               VALUES (?,?,?,?, {NOW_MS})
                ON CONFLICT(anilist_id) DO UPDATE SET from_episode=excluded.from_episode,
-                   search=excluded.search, ep_offset=COALESCE(excluded.ep_offset, ep_offset)""",
+                   search=excluded.search, ep_offset=COALESCE(excluded.ep_offset, ep_offset),
+                   followed_at=CASE WHEN unfollowed_at IS NULL THEN followed_at ELSE datetime('now') END,
+                   unfollowed_at=NULL, updated_at=excluded.updated_at""",
             (anilistID, fromEpisode, search, offset),
         )
         self.conn.commit()
 
     def setOffset(self, anilistID: int, offset: int) -> None:
+        # Not a user change, so updated_at stays: a looked-up offset must not
+        # beat an unfollow made elsewhere in the meantime.
         self.conn.execute("UPDATE follows SET ep_offset = ? WHERE anilist_id = ?", (offset, anilistID))
         self.conn.commit()
 
     def unfollow(self, anilistID: int) -> bool:
-        cur = self.conn.execute("DELETE FROM follows WHERE anilist_id = ?", (anilistID,))
+        cur = self.conn.execute(
+            f"""UPDATE follows SET unfollowed_at = datetime('now'), updated_at = {NOW_MS}
+               WHERE anilist_id = ? AND unfollowed_at IS NULL""", (anilistID,))
         self.conn.commit()
         return cur.rowcount > 0
 
     def follows(self) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT f.*, s.* FROM follows f JOIN shows s USING (anilist_id) ORDER BY s.romaji"
+            """SELECT f.*, s.* FROM follows f JOIN shows s USING (anilist_id)
+               WHERE f.unfollowed_at IS NULL ORDER BY s.romaji"""
         ).fetchall()
 
     def followedIDs(self) -> set[int]:
-        return {r[0] for r in self.conn.execute("SELECT anilist_id FROM follows")}
+        return {r[0] for r in self.conn.execute("SELECT anilist_id FROM follows WHERE unfollowed_at IS NULL")}
+
+    def followRow(self, anilistID: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM follows WHERE anilist_id = ? AND unfollowed_at IS NULL", (anilistID,)).fetchone()
 
     # ---- downloads ---------------------------------------------------------
     def downloadedEpisodes(self, anilistID: int) -> set[int]:

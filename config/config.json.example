@@ -31,5 +31,9 @@
     "excludedGroups": [],
     "subsPleaseGraceDays": 7,
     "minPopularity": 1000
+  },
+  "turso": {
+    "url": "",
+    "authToken": ""
   }
 }

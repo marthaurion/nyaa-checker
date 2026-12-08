@@ -1,0 +1,192 @@
+"""Turso sync and the web page, with a plain SQLite file standing in for Turso
+(the same execute/commit calls as libsql's replica connection).
+
+    python -m unittest discover tests
+"""
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from nyaa_checker.anime import sync, web
+from nyaa_checker.anime.db import AnimeDB
+
+
+class FakeRemote(sqlite3.Connection):
+    """libsql's replica connection, minus the network: its file is "Turso"."""
+
+    def sync(self):
+        pass
+
+
+def media(aid: int, title: str) -> dict:
+    return {"id": aid, "title": {"romaji": title}, "startDate": {"year": 2026, "month": 10, "day": 1},
+            "season": "FALL", "seasonYear": 2026, "status": "RELEASING", "format": "TV",
+            "popularity": 5000}
+
+
+class SyncTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.remotePath = self.root / "turso.db"
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        for p in (mock.patch.object(sync, "isConfigured", return_value=True),
+                  mock.patch.object(sync, "_replica", side_effect=self.openRemote),
+                  mock.patch.object(sync, "REPLICA_PATH", self.remotePath)):
+            p.start()
+            self.addCleanup(p.stop)
+        # The PC fills Turso, as `turso-upload` would.
+        with self.machine("pc") as db:
+            db.upsertShow(media(1, "Show One"))
+            db.upsertShow(media(2, "Show Two"))
+            db.commit()
+            self.assertEqual(sync.upload(db.conn), 0)
+
+    def openRemote(self):
+        return sqlite3.connect(self.remotePath, factory=FakeRemote)
+
+    @contextmanager
+    def machine(self, name: str):
+        """Run as one computer: its own folder (db/anime.db, db/turso/...)."""
+        folder = self.root / name
+        folder.mkdir(exist_ok=True)
+        os.chdir(folder)
+        with mock.patch.object(sync, "_lock", sync._Lock(sync.LOCK_PATH)):
+            db = AnimeDB()
+            try:
+                yield db
+            finally:
+                db.close()
+
+    def remoteFollow(self, aid: int):
+        remote = self.openRemote()
+        try:
+            return remote.execute("SELECT unfollowed_at, ep_offset FROM follows WHERE anilist_id = ?",
+                                  (aid,)).fetchone()
+        finally:
+            remote.close()
+
+    def test_follow_on_one_computer_reaches_the_other(self):
+        with self.machine("web") as db:
+            self.assertTrue(db.syncStart(hold=False))
+            db.follow(1, 3, "custom", None)
+            db.syncFinish()
+        with self.machine("pc") as db:
+            db.syncStart()
+            db.syncFinish()
+            self.assertEqual(db.followedIDs(), {1})
+            self.assertEqual(db.followRow(1)["from_episode"], 3)
+            self.assertEqual(db.followRow(1)["search"], "custom")
+
+    def test_unfollow_travels_and_newer_wins(self):
+        with self.machine("pc") as db:
+            db.syncStart()
+            db.follow(1)
+            db.syncFinish()
+        # The laptop, offline, edits the follow; the web page unfollows later.
+        with self.machine("laptop") as db:
+            db.syncStart()
+            db.syncFinish()
+            with mock.patch.object(sync, "_replica", side_effect=sync.SyncError("offline")):
+                db.follow(1, 5)
+                db.conn.execute("UPDATE follows SET updated_at = '2000-01-01 00:00:00' WHERE anilist_id = 1")
+                db.syncFinish()
+            self.assertGreater(sync.pending(db.conn), 0)
+        with self.machine("web") as db:
+            db.syncStart(hold=False)
+            self.assertTrue(db.unfollow(1))
+            db.syncFinish()
+        self.assertIsNotNone(self.remoteFollow(1)[0])
+        # Back online: the laptop's older edit doesn't undo the unfollow.
+        with self.machine("laptop") as db:
+            self.assertTrue(db.syncStart())
+            db.syncFinish()
+            self.assertEqual(db.followedIDs(), set())
+            self.assertEqual(sync.pending(db.conn), 0)
+
+    def test_looked_up_offset_does_not_beat_an_unfollow(self):
+        with self.machine("pc") as db:
+            db.syncStart()
+            db.follow(1)
+            db.syncFinish()
+            db.syncStart()  # `check` starts...
+            with self.machine("web") as web_db:  # ...the web page unfollows meanwhile...
+                web_db.syncStart(hold=False)
+                web_db.unfollow(1)
+                web_db.syncFinish()
+            os.chdir(self.root / "pc")
+            db.setOffset(1, 12)  # ...and check looks up the offset.
+            db.syncFinish()
+        self.assertIsNotNone(self.remoteFollow(1)[0])
+
+    def test_downloads_from_both_computers_add_up(self):
+        for name, ep in (("pc", 1), ("laptop", 2)):
+            with self.machine(name) as db:
+                db.syncStart()
+                db.follow(1)
+                db.markDownloaded(1, ep, f"[SubsPlease] Show One - 0{ep}", f"guid{ep}", "720p", "SubsPlease")
+                db.syncFinish()
+        with self.machine("pc") as db:
+            db.syncStart()
+            db.syncFinish()
+            self.assertEqual(db.downloadedEpisodes(1), {1, 2})
+
+    def test_unreachable_keeps_changes_for_later(self):
+        with self.machine("pc") as db:
+            with mock.patch.object(sync, "_replica", side_effect=sync.SyncError("couldn't reach Turso")):
+                self.assertFalse(db.syncStart())
+                db.follow(2)
+                db.syncFinish()
+                self.assertEqual(db.followedIDs(), {2})
+            self.assertTrue(db.syncStart())  # sends first, then takes Turso's copy in
+            db.syncFinish()
+            self.assertEqual(db.followedIDs(), {2})
+        self.assertIsNone(self.remoteFollow(2)[0])
+
+    def test_backup_once_a_day(self):
+        with self.machine("pc") as db:
+            db.syncStart(hold=False)
+            db.syncStart(hold=False)
+        self.assertEqual(len(list((self.root / "pc" / "db" / "backups").glob("anime_*.db"))), 1)
+
+    def test_web_page_follow_and_unfollow(self):
+        with self.machine("web"):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            web._lastSync = 0.0
+
+            page = urllib.request.urlopen(base + "/").read().decode()
+            self.assertIn("Show One", page)
+            self.assertIn('action="/follow"', page)
+
+            data = urllib.parse.urlencode({"id": 1, "from": "4", "search": "", "offset": ""}).encode()
+            page = urllib.request.urlopen(base + "/follow", data=data).read().decode()
+            self.assertIn("Unfollow", page)
+            self.assertEqual(self.remoteFollow(1), (None, None))
+
+            data = urllib.parse.urlencode({"id": 1}).encode()
+            urllib.request.urlopen(base + "/unfollow", data=data).read()
+            self.assertIsNotNone(self.remoteFollow(1)[0])
+
+            req = urllib.request.Request(base + "/follow", data=urllib.parse.urlencode({"id": 1}).encode(),
+                                         headers={"Origin": "https://evil.example"})
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(req)
+            self.assertEqual(err.exception.code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

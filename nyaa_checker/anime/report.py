@@ -1,12 +1,13 @@
-"""Write the catalogue as a single static HTML file (no server needed)."""
+"""Render the catalogue as one HTML page: a static file (no server needed), or
+the page `anime serve` shows, with Follow/Unfollow buttons instead of commands."""
 import json
 import re
 import sqlite3
 from datetime import datetime
 from html import escape
-from pathlib import Path
-
 from collections.abc import Callable
+from pathlib import Path
+from typing import NamedTuple
 
 from .db import MISSING, ON_SUBSPLEASE, PENDING, UPCOMING
 
@@ -53,6 +54,14 @@ summary .n{color:var(--muted);font-weight:400}
 .cmd code{font-size:12px;background:var(--chip);padding:2px 6px;border-radius:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--accent);border-radius:6px;padding:2px 8px;cursor:pointer}
 code{font-family:ui-monospace,Consolas,monospace}
+.note{background:var(--chip);border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:14px}
+form.act{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;margin-top:6px}
+form.act button.main{font-size:13px;padding:3px 12px;font-weight:600}
+form.act details{margin:0;flex-basis:100%}
+form.act details summary{font-size:12px;font-weight:400;color:var(--muted);padding:0}
+form.act label{display:block;font-size:12px;color:var(--muted);margin-top:4px}
+form.act input{font:inherit;font-size:12px;width:100%;max-width:220px;padding:2px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--text)}
+.card:target{outline:2px solid var(--accent)}
 """
 
 _JS = """
@@ -64,10 +73,36 @@ document.querySelectorAll('button[data-cmd]').forEach(b=>b.addEventListener('cli
  catch(e){const r=document.createRange();r.selectNodeContents(b.previousElementSibling);
   const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent='Ctrl+C'}
  setTimeout(()=>b.textContent='Copy',1500);}));
+const t=location.hash&&document.getElementById(location.hash.slice(1));
+if(t){const d=t.closest('details');if(d)d.open=true;t.scrollIntoView({block:'center'});}
 """
 
 
-def _card(row: sqlite3.Row, followed: bool, downloaded: int) -> str:
+class WebPage(NamedTuple):
+    """What the served page needs on top of the static one."""
+    follows: dict[int, sqlite3.Row]  # anilist_id -> follows row (from_episode, search, ep_offset)
+    note: str = ""                   # shown under the heading (sync status), plain text
+
+
+def _actions(row: sqlite3.Row, follow: sqlite3.Row | None) -> str:
+    """Follow (with options) or Unfollow (plus editing the options) forms."""
+    aid = row["anilist_id"]
+    fromEp = follow["from_episode"] if follow else 1
+    search = (follow["search"] if follow else None) or ""
+    offset = follow["ep_offset"] if follow and follow["ep_offset"] is not None else ""
+    options = f"""<label>First episode to download <input name="from" type="number" min="1" value="{fromEp}"></label>
+<label>Custom Nyaa search <input name="search" value="{escape(search)}" placeholder="titles"></label>
+<label>Episodes in earlier seasons <input name="offset" type="number" min="0" value="{offset}" placeholder="looked up"></label>"""
+    if follow is None:
+        return f"""<form class="act" method="post" action="/follow"><input type="hidden" name="id" value="{aid}">
+<button class="main">Follow</button><details><summary>options</summary>{options}</details></form>"""
+    return f"""<form class="act" method="post" action="/unfollow"><input type="hidden" name="id" value="{aid}">
+<button class="main">Unfollow</button></form>
+<form class="act" method="post" action="/follow"><input type="hidden" name="id" value="{aid}">
+<details><summary>options</summary>{options}<p><button>Save</button></p></details></form>"""
+
+
+def _card(row: sqlite3.Row, followed: bool, downloaded: int, web: WebPage | None = None) -> str:
     title = row["romaji"] or row["english"] or f"AniList {row['anilist_id']}"
     alt = row["english"] if row["english"] and row["english"] != title else ""
     streaming = json.loads(row["streaming"] or "[]")
@@ -96,25 +131,37 @@ def _card(row: sqlite3.Row, followed: bool, downloaded: int) -> str:
     desc = desc[:260] + ("…" if len(desc) > 260 else "")
     key = " ".join(filter(None, [title, alt, row["synonyms"], " ".join(streaming)])).lower()
     img = f'<img src="{escape(row["cover"])}" alt="" loading="lazy">' if row["cover"] else "<img alt=''>"
-    return f"""<div class="card" data-k="{escape(key)}">{img}<div class="body">
+    if web is None:
+        action = f'<div class="cmd"><code>{escape(cmd)}</code><button data-cmd="{escape(cmd)}">Copy</button></div>'
+    else:
+        action = _actions(row, web.follows.get(row["anilist_id"]) if followed else None)
+    return f"""<div class="card" id="a{row['anilist_id']}" data-k="{escape(key)}">{img}<div class="body">
 <p class="title"><a href="{escape(row['site_url'] or '#')}" target="_blank" rel="noopener">{escape(title)}</a></p>
 {f'<p class="alt">{escape(alt)}</p>' if alt else ''}
 <div class="meta">{escape(' · '.join(b for b in bits if b))}</div>
 <div class="chips">{chips}</div>
 <div class="meta" title="{escape(desc)}">{escape(desc[:120] + ('…' if len(desc) > 120 else ''))}</div>
-<div class="cmd"><code>{escape(cmd)}</code><button data-cmd="{escape(cmd)}">Copy</button></div>
+{action}
 </div></div>"""
 
 
 def writeReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: dict[int, int],
                 bucketOf: Callable[[sqlite3.Row], str], seasonLabel: str,
                 path: Path = REPORT_FILE) -> Path:
-    """bucketOf maps a show to one of the SECTIONS keys."""
+    path.write_text(renderReport(rows, followed, downloadedCounts, bucketOf, seasonLabel), encoding="utf-8")
+    return path
+
+
+def renderReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: dict[int, int],
+                 bucketOf: Callable[[sqlite3.Row], str], seasonLabel: str,
+                 web: WebPage | None = None) -> str:
+    """bucketOf maps a show to one of the SECTIONS keys. web=None: the static
+    page with copyable commands; otherwise the served page with buttons."""
     buckets: dict[str, list[str]] = {key: [] for key, _, _ in SECTIONS}
     for row in rows:
         isFollowed = row["anilist_id"] in followed
         key = bucketOf(row)
-        buckets[key].append(_card(row, isFollowed, downloadedCounts.get(row["anilist_id"], 0)))
+        buckets[key].append(_card(row, isFollowed, downloadedCounts.get(row["anilist_id"], 0), web))
 
     sections = []
     for key, heading, desc in SECTIONS:
@@ -122,17 +169,20 @@ def writeReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: d
         if not cards and key == "following":
             continue
         isOpen = " open" if key in OPEN_SECTIONS else ""
+        if web is not None and key == "following":
+            desc = "Shows you follow. The main PC's <code>anime check</code> downloads new episodes."
         sections.append(
             f'<details{isOpen}><summary>{heading} <span class="n">({len(cards)})</span></summary>'
             f'<p class="desc">{desc}</p><div class="grid">{"".join(cards)}</div></details>'
         )
-    html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+    sub = ("Run commands from the nyaa checker folder." if web is None
+           else "Follows take effect at the main PC's next <code>anime check</code>.")
+    note = f'<p class="note">{escape(web.note)}</p>' if web is not None and web.note else ""
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Anime Catalog</title><style>{_CSS}</style></head><body><main>
 <h1>Anime catalog: {escape(seasonLabel)}</h1>
-<p class="sub">Updated {datetime.now().strftime('%Y-%m-%d %H:%M')}. Run commands from the nyaa checker folder.</p>
-<input type="search" id="q" placeholder="Filter by title or service…">
+<p class="sub">Updated {datetime.now().strftime('%Y-%m-%d %H:%M')}. {sub}</p>
+{note}<input type="search" id="q" placeholder="Filter by title or service…">
 {''.join(sections)}
 </main><script>{_JS}</script></body></html>"""
-    path.write_text(html, encoding="utf-8")
-    return path

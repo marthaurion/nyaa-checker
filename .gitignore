@@ -9,3 +9,6 @@ logs/
 db/
 
 anime_catalog.html
+
+deploy/.env
+deploy/server-data/

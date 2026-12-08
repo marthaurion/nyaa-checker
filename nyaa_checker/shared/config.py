@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -18,8 +19,12 @@ class QBConfig(NamedTuple):
 def _load() -> dict[str, Any]:
     global _config
     if _config is None:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            data: dict[str, Any] = json.load(f)
+        data: dict[str, Any] = {}
+        # The web catalog's server has no config file: it takes its settings
+        # from the environment instead (see getTursoConfig).
+        if CONFIG_FILE.exists():
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
         _config = data
         return data
     return _config
@@ -66,3 +71,13 @@ ANIME_DEFAULTS: dict[str, Any] = {
 def getAnimeConfig() -> dict[str, Any]:
     """The optional "anime" section of config.json, merged over ANIME_DEFAULTS."""
     return {**ANIME_DEFAULTS, **_load().get("anime", {})}
+
+
+def getTursoConfig() -> tuple[str, str] | None:
+    """(url, authToken) of the Turso database that shares db/anime.db, from the
+    "turso" section of config.json or TURSO_URL / TURSO_AUTH_TOKEN. None means
+    the database stays purely local."""
+    section = _load().get("turso", {})
+    url = os.environ.get("TURSO_URL") or section.get("url") or ""
+    token = os.environ.get("TURSO_AUTH_TOKEN") or section.get("authToken") or ""
+    return (url, token) if url and token else None

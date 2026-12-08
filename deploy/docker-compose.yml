@@ -1,0 +1,26 @@
+# The anime catalog on the home server, behind the shared Cloudflare Tunnel.
+# The tunnel's cloudflared container (in ~/infra) reaches it as
+# http://anime:8000 over the shared "web" network. Settings come from
+# deploy/.env (copy .env.example). See DEPLOY.md.
+#
+#   docker compose up -d --build
+name: anime
+
+services:
+  app:
+    build: ..
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./server-data/db:/app/db      # anime.db, the Turso replica, backups
+      - ./server-data/logs:/app/logs  # anime.log
+    expose:
+      - "8000"
+    networks:
+      web:
+        aliases:
+          - anime
+
+networks:
+  web:
+    external: true  # made once with `docker network create web`

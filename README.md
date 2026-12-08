@@ -90,6 +90,9 @@ python main.py anime check --dry-run       # show what would be downloaded
 python main.py anime check                 # add new episodes to qBittorrent
 python main.py anime refresh --season winter --year 2027   # look at another season
 python main.py anime refresh --next        # also include next season (useful in Dec/Mar/Jun/Sep)
+python main.py anime serve                 # the catalog as a web page with Follow/Unfollow buttons
+python main.py anime sync                  # sync with Turso now (commands do this themselves)
+python main.py anime turso-upload          # once: fill an empty Turso database from db/anime.db
 ```
 
 `anime_catalog.html` is a static file, so no server is needed: open it straight
@@ -99,9 +102,15 @@ streaming services have the show, and the Nyaa groups that have released it
 follow/unfollow command. Followed shows are listed first, under Following.
 
 `follow`, `unfollow` and `check` rewrite the page from the local database
-straight away (no network). Only `refresh` fetches new shows, scores and the
+straight away (no network besides the Turso sync). Only `refresh` fetches new shows, scores and the
 SubsPlease schedule. `python main.py anime open` opens the page in your
 browser.
+
+`python main.py anime serve` serves the same catalog at
+<http://127.0.0.1:8000> with **Follow** and **Unfollow** buttons in place of
+the commands (and the `--from` / `--search` / `--offset` options under
+"options"). With Turso set up it runs on the home server, so you can follow
+shows from anywhere; see [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 ## Download rules
 
@@ -151,10 +160,11 @@ season.
 
 Every episode found on disk is also recorded in `db/anime.db`, next to the
 ones `check` downloaded. So the database alone knows what you have. To use the
-tracker on another PC (e.g. while travelling), copy `db/anime.db` over and set
-that PC's `savePath` in its `config/config.json`. Only episodes newer than the
-database's record will be downloaded there. Copy `anime.db` back afterwards
-(or let the main PC re-download them).
+tracker on another PC (e.g. while travelling), give it the same `turso`
+settings (or, without Turso, copy `db/anime.db` over) and set that PC's
+`savePath` in its `config/config.json`. Only episodes newer than the
+database's record will be downloaded there. With Turso, the main PC knows
+about them when you're back; copy the files over or let it re-download them.
 
 Some groups (SubsPlease especially) keep counting across seasons, so
 *Kusuriya no Hitorigoto S3* ep 1 is released as `- 49`. On a show's first
@@ -181,10 +191,30 @@ Only `savePath` is required; everything else has a default. See
 | `subsPleaseGraceDays` | `7` | days after premiere before a show counts as missing |
 | `minPopularity` | `1000` | AniList users; below this a show is filed under "Obscure" |
 
+## Sharing the database (Turso)
+
+With a `"turso"` section in `config/config.json` (`url` and `authToken` of a
+Turso database), `db/anime.db` is kept in step with Turso, so the main PC, a
+laptop and the web catalog on the home server all see the same follows and
+downloads. Without it, nothing changes: the database is purely local.
+
+```json
+"turso": { "url": "libsql://anime-<you>.turso.io", "authToken": "<token>" }
+```
+
+(`TURSO_URL` and `TURSO_AUTH_TOKEN` in the environment work too; the server
+uses those.) Every command still works on the local file and only syncs before
+and after. If Turso can't be reached it warns, works locally, and sends its
+changes next time. Fill the Turso database once with
+`python main.py anime turso-upload` from the PC that has the data. The details,
+and setting up the web catalog on the home server, are in
+[deploy/DEPLOY.md](deploy/DEPLOY.md).
+
 ## Scheduling (Windows Task Scheduler)
 
 Run `refresh` once a day and `check` every hour or two, using the venv's
-Python with the project folder as the working directory:
+Python with the project folder as the working directory. (With the web catalog
+on the home server, the server refreshes, so only `check` is needed.)
 
 ```
 schtasks /Create /TN "Anime catalog refresh" /SC DAILY /ST 09:00 /TR "\"C:\Users\marth\Documents\workspace\nyaa checker\.venv\Scripts\pythonw.exe\" \"C:\Users\marth\Documents\workspace\nyaa checker\main.py\" anime refresh"
@@ -207,4 +237,8 @@ nyaa_checker/
     downloader.py          finding releases and picking one per episode
     library.py             scanning the library for episodes you already have
     db.py, report.py       SQLite store and the HTML catalog
+    sync.py                sharing db/anime.db through Turso
+    web.py                 `main.py anime serve`: the catalog with Follow buttons
+deploy/                    Docker setup for the home server (DEPLOY.md)
+tests/                     `python -m unittest discover tests`
 ```

@@ -1,0 +1,123 @@
+# The anime catalog on the home server
+
+The catalog page with Follow/Unfollow buttons (`python main.py anime serve`)
+runs in Docker on the always-on home server, behind the shared Cloudflare
+Tunnel, with Cloudflare Access as its login. It shares `db/anime.db` with the
+main PC through a Turso database:
+
+- Following or unfollowing on the page goes to Turso straight away. The main
+  PC's next `anime check` takes it in and downloads accordingly.
+- `anime check` on the main PC sends what it downloaded to Turso, so the page
+  shows it.
+- The server also runs `anime refresh` every 12 hours, so the catalog stays
+  current while the main PC sleeps.
+
+The server never downloads anything; qBittorrent and the library stay on the
+main PC.
+
+These steps assume the server is already set up as in the gundam tcg
+`deploy/DEPLOY.md` "Home server" section: Docker, the `web` network, and
+cloudflared in `~/infra`.
+
+## 1. The Turso database
+
+On [Turso](https://turso.tech), create a database (e.g. `anime`) and a
+read/write token for it. With the Turso CLI:
+
+```bash
+turso db create anime
+turso db show anime --url
+turso db tokens create anime
+```
+
+This is its own database, separate from fanart download's and comic-downloader's.
+
+## 2. The main PC: fill it
+
+Add the address and token to `config/config.json` on the main PC:
+
+```json
+"turso": {
+  "url": "libsql://anime-<you>.turso.io",
+  "authToken": "<token>"
+}
+```
+
+Then, once, from the project folder:
+
+```powershell
+.venv\Scripts\python.exe main.py anime turso-upload
+```
+
+It copies `db/anime.db` up and checks the row counts. It refuses if the
+database has been filled already. From now on, every `anime` command syncs.
+
+## 3. The server: the app
+
+The repo is private, so give the server a read-only deploy key as in gundam
+tcg's step 2 (use a `Host github-nyaa` entry and `~/.ssh/nyaa_deploy`), then:
+
+```bash
+mkdir -p ~/services && cd ~/services
+git clone git@github-nyaa:marthaurion/nyaa-checker.git
+cd nyaa-checker/deploy
+cp .env.example .env && chmod 600 .env
+nano .env                        # the same TURSO_URL and TURSO_AUTH_TOKEN
+mkdir -p server-data/db server-data/logs && sudo chown -R 1000:1000 server-data
+docker compose up -d --build && docker compose logs -f
+```
+
+The log shows `Serving the catalog on http://0.0.0.0:8000`. The first page
+view takes in Turso's copy.
+
+## 4. Cloudflare Access, then the hostname
+
+Set up Access **before** the hostname, so the page is never public. The app
+has no login of its own.
+
+1. **Zero Trust → Access → Applications → Add an application → Self-hosted.**
+   Application domain: `anime.<your domain>`. Add a policy: Action **Allow**,
+   Include **Emails** with your email address. Use the **One-time PIN**
+   login method (or whichever one you already use).
+2. In the tunnel's settings, **Public Hostname → Add**: subdomain `anime`,
+   your domain, service type **HTTP**, URL `anime:8000`.
+
+Open `https://anime.<your domain>`, log in with the emailed code, and the
+catalog appears.
+
+## 5. The main PC's schedule
+
+The server refreshes the catalog now, so the main PC only needs `check`. Delete
+the daily refresh task (the hourly check stays as it is):
+
+```powershell
+schtasks /Delete /TN "Anime catalog refresh" /F
+```
+
+`refresh` still works by hand on the main PC; its results sync too.
+
+## Updating
+
+```bash
+cd ~/services/nyaa-checker && git pull && cd deploy && docker compose up -d --build
+```
+
+## How the syncing behaves
+
+- Every command (and the page) still works on its own local `db/anime.db`, and
+  only touches Turso before and after. That adds a second or two.
+- **Offline or Turso down:** the command warns and carries on with the local
+  copy. Its changes wait and go up with the next command that gets through.
+  The local copy is only replaced once everything waiting has been sent.
+- **Newer wins:** a follow change only replaces Turso's copy if it was made
+  later, so an old offline change can't undo a newer one. Unfollowing keeps
+  the row (marked unfollowed), so it travels like any other change.
+- **Backups:** before taking in Turso's copy, the day's first command saves
+  `db/backups/anime_YYYY-MM-DD.db` (7 days are kept). On the server that's in
+  `deploy/server-data/db/backups/`.
+- **Two commands at once:** the first syncs; the other works locally, and its
+  changes go up when the first finishes (`db/turso/sync.lock`).
+- **A laptop:** add the same `turso` section to its config and run as usual.
+  The first command takes in everything, so there's no `anime.db` to copy.
+- `db/turso/` holds the local copy libsql syncs from. Deleting it just means a
+  full download next time.

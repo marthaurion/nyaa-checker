@@ -6,6 +6,10 @@ carry), follow shows, and download new episodes into qBittorrent.
     python main.py anime follow <id|title>  # start following a show
     python main.py anime unfollow <id>
     python main.py anime check              # download new episodes of followed shows
+    python main.py anime serve              # the catalog as a web page with Follow buttons
+
+With a "turso" config section, every command syncs db/anime.db with Turso
+before and after it runs (see sync.py).
 """
 import argparse
 import json
@@ -13,6 +17,8 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,6 +41,21 @@ from .sources import (
 SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
 PROBE_MAX_AGE = timedelta(hours=20)
 CARRY_OVER_DAYS = 270  # still-airing shows that started this recently count as "this season"
+
+
+@contextmanager
+def openDB(hold: bool = False) -> Iterator[AnimeDB]:
+    """The local database, synced with Turso before and after (if set up).
+    hold=True keeps the sync lock for the whole command (check, refresh)."""
+    db = AnimeDB()
+    try:
+        db.syncStart(hold)
+        yield db
+    finally:
+        try:
+            db.syncFinish()
+        finally:
+            db.close()
 
 
 def currentSeason(today: date | None = None) -> tuple[str, int]:
@@ -126,8 +147,7 @@ def cmdRefresh(args) -> None:
     cfg = getAnimeConfig()
     season, year = (args.season.upper(), args.year) if args.season else currentSeason()
     session = makeSession()
-    db = AnimeDB()
-    try:
+    with openDB(hold=True) as db:
         print(f"Fetching {season.title()} {year} from AniList...")
         media = {m["id"]: m for m in fetchAniList(session, season=season, year=year)}
         if args.next:
@@ -167,8 +187,6 @@ def cmdRefresh(args) -> None:
         for r in reportRows(db, season, year, followed):
             counts[bucketOf(r)] += 1
         path = writeCatalog(db, season, year, cfg)
-    finally:
-        db.close()
 
     summary = (f"{counts[MISSING]} not on SubsPlease, {counts[PENDING]} too early to tell, "
                f"{counts[UPCOMING]} not started, {counts[OBSCURE]} obscure, "
@@ -183,8 +201,7 @@ def cmdRefresh(args) -> None:
 def cmdList(args) -> None:
     cfg = getAnimeConfig()
     season, year = currentSeason()
-    db = AnimeDB()
-    try:
+    with openDB() as db:
         followed = db.followedIDs()
         rows = reportRows(db, season, year, followed)
         if not rows:
@@ -206,8 +223,6 @@ def cmdList(args) -> None:
                 eng = f" / {r['english']}" if r["english"] and r["english"] != r["romaji"] else ""
                 score = f"{r['score']:>3}%" if r["score"] else "  -"
                 print(f"  {r['anilist_id']:>7}  {score}  {r['romaji']}{eng}  [{streaming}]{nyaaText}")
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------- follow
@@ -229,8 +244,7 @@ def resolveShow(db: AnimeDB, target: str):
 
 
 def cmdFollow(args) -> None:
-    db = AnimeDB()
-    try:
+    with openDB() as db:
         row = resolveShow(db, " ".join(args.show))
         db.follow(row["anilist_id"], args.from_episode, args.search, args.offset)
         print(f"Following {row['romaji']} from episode {args.from_episode}"
@@ -238,19 +252,14 @@ def cmdFollow(args) -> None:
         if row["subsplease_title"]:
             print(f"Note: SubsPlease carries this as '{row['subsplease_title']}'.")
         rewriteCatalog(db)
-    finally:
-        db.close()
 
 
 def cmdUnfollow(args) -> None:
-    db = AnimeDB()
-    try:
+    with openDB() as db:
         row = resolveShow(db, " ".join(args.show))
         print(f"Unfollowed {row['romaji']}." if db.unfollow(row["anilist_id"])
               else f"You weren't following {row['romaji']}.")
         rewriteCatalog(db)
-    finally:
-        db.close()
 
 
 def rewriteCatalog(db: AnimeDB) -> None:
@@ -269,7 +278,6 @@ def cmdCheck(args) -> None:
     roots = list(dict.fromkeys([savePath] + list(cfg["libraryPaths"])))
     library = scanLibrary(roots)
     logging.info(f"Scanned {len(library)} episode file(s) in {', '.join(roots)}")
-    db = AnimeDB()
     session = makeSession()
     qb: QBHandler | None = None
     if not args.dry_run:
@@ -277,7 +285,7 @@ def cmdCheck(args) -> None:
         qb.ensureCategory(cfg["category"])
 
     added = 0
-    try:
+    with openDB(hold=True) as db:
         follows = db.follows()
         if not follows:
             print("Not following anything. Use: python main.py anime follow <id>")
@@ -356,15 +364,9 @@ def cmdCheck(args) -> None:
                     added += 1
                     print(f"{label}: added {title}")
                     logging.info(f"Queued {verb + ' ' if verb else ''}ep {ep}: {title} ({cand.release.guid}) -> {folder}")
-    finally:
-        db.close()
-    if not args.dry_run:
-        season, year = currentSeason()
-        db = AnimeDB()
-        try:
+        if not args.dry_run:
+            season, year = currentSeason()
             writeCatalog(db, season, year, cfg)
-        finally:
-            db.close()
     print(f"Done. Added {added} episode(s).")
     logging.info(f"Done. Added {added} episode(s).")
 
@@ -373,14 +375,43 @@ def cmdCheck(args) -> None:
 def cmdReport(args) -> None:
     cfg = getAnimeConfig()
     season, year = currentSeason()
-    db = AnimeDB()
-    try:
+    with openDB() as db:
         path = writeCatalog(db, season, year, cfg)
-    finally:
-        db.close()
     print(f"Catalog: {path.resolve()}")
     if not args.no_open:
         os.startfile(path.resolve())  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------- Turso
+def cmdTursoUpload(args) -> None:
+    from . import sync
+    db = AnimeDB()
+    try:
+        code = sync.upload(db.conn)
+    finally:
+        db.close()
+    sys.exit(code)
+
+
+def cmdSync(args) -> None:
+    from . import sync
+    if not sync.isConfigured():
+        sys.exit("Turso isn't set up: add a \"turso\" section (url, authToken) to config/config.json.")
+    db = AnimeDB()
+    try:
+        took = db.syncStart(hold=False)
+        left = sync.pending(db.conn)
+    finally:
+        db.close()
+    if took:
+        print("In sync with Turso.")
+    else:
+        sys.exit(f"Not synced (see the warning above); {left} change(s) waiting to go up.")
+
+
+def cmdServe(args) -> None:
+    from . import web
+    web.serve(args.host, args.port, args.refresh_hours)
 
 
 def addArguments(parser: argparse.ArgumentParser) -> None:
@@ -421,6 +452,19 @@ def addArguments(parser: argparse.ArgumentParser) -> None:
                        help="open the catalog page in your browser (rewritten from the local database first)")
     p.add_argument("--no-open", action="store_true", help="just rewrite the page")
     p.set_defaults(func=cmdReport)
+
+    p = sub.add_parser("serve", help="serve the catalog as a web page with Follow/Unfollow buttons")
+    p.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1 (use 0.0.0.0 in Docker)")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--refresh-hours", type=float, default=0,
+                   help="also run `refresh` every this many hours (default 0: never)")
+    p.set_defaults(func=cmdServe)
+
+    p = sub.add_parser("sync", help="sync db/anime.db with Turso now (commands do this themselves)")
+    p.set_defaults(func=cmdSync)
+
+    p = sub.add_parser("turso-upload", help="once: fill an empty Turso database from this db/anime.db")
+    p.set_defaults(func=cmdTursoUpload)
 
     parser.set_defaults(run=run)
 
