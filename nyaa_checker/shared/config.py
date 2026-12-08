@@ -63,6 +63,10 @@ ANIME_DEFAULTS: dict[str, Any] = {
     "resolutions": ["720p", "1080p"],   # preference *within* a group
     "resolutionWaitHours": 1,           # wait this long for a group's usual 720p before taking its 1080p
     "excludedGroups": [],
+    # `check` skips searching Nyaa for a show when, going by AniList's airing
+    # schedule, nothing new has aired, but still searches it at least this
+    # often (episodes streamed before their TV airing, schedule changes).
+    "recheckHours": 12,
     "subsPleaseGraceDays": 7,           # days after premiere before a show counts as missing
     "minPopularity": 1000,              # AniList users; below this a show goes in "Obscure"
 }

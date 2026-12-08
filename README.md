@@ -88,6 +88,7 @@ python main.py anime follow 12345 --search "Some Name" # custom Nyaa search if t
 python main.py anime unfollow 189123
 python main.py anime check --dry-run       # show what would be downloaded
 python main.py anime check                 # add new episodes to qBittorrent
+python main.py anime check --full          # ...searching every show, even ones with nothing due
 python main.py anime refresh --season winter --year 2027   # look at another season
 python main.py anime refresh --next        # also include next season (useful in Dec/Mar/Jun/Sep)
 python main.py anime serve                 # the catalog as a web page with Follow/Unfollow buttons
@@ -148,6 +149,19 @@ resolutions per episode would lose their older episodes from the count.
   `showSubfolders`), in the `category` qBittorrent category (created
   automatically).
 
+**Skipping shows with nothing due.** Searching Nyaa takes 10-15 seconds per
+show, so `check` skips a show when AniList's airing schedule says every aired
+episode is already here (e.g. ep 10 is, and ep 11 airs on Friday). It still
+searches a show when:
+
+- the schedule is out of date (the next episode's airing time has passed;
+  the catalog's refresh updates it),
+- a backup is still waiting for the main group's release, or
+- the show hasn't been searched in `recheckHours` (default 12), which catches
+  episodes that stream before their TV airing.
+
+`check --full` searches every show regardless.
+
 ## Episodes you already have
 
 Before downloading, `check` scans `savePath` and any `libraryPaths`
@@ -189,6 +203,7 @@ Only `savePath` is required; everything else has a default. See
 | `resolutions` | `["720p", "1080p"]` | preference order within a group |
 | `resolutionWaitHours` | `1` | wait for a group's usual 720p before taking its 1080p |
 | `excludedGroups` | `[]` | never download from these |
+| `recheckHours` | `12` | search a show at least this often, even if nothing is due by the schedule |
 | `subsPleaseGraceDays` | `7` | days after premiere before a show counts as missing |
 | `minPopularity` | `1000` | AniList users; below this a show is filed under "Obscure" |
 

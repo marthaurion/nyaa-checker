@@ -270,6 +270,37 @@ def rewriteCatalog(db: AnimeDB) -> None:
 
 
 # ---------------------------------------------------------------- check
+def nothingDue(follow, have: set[int], haveGroups: dict[int, set[str]],
+               backupGroups: dict[int, set[str]], recheckHours: float,
+               now: float | None = None) -> str | None:
+    """Why Nyaa needn't be searched for this show now (None: search it).
+
+    Skips only when AniList's schedule says every aired episode is already
+    here, no backup is still waiting for the main group's release, and the
+    show was searched within recheckHours (so early web releases and schedule
+    changes are still caught)."""
+    now = time.time() if now is None else now
+    if follow["next_episode"] and follow["next_airing_at"]:
+        if follow["next_airing_at"] <= now:
+            return None  # the schedule is out of date: an episode may be out
+        aired = follow["next_episode"] - 1
+        upcoming = f"; ep {follow['next_episode']} airs " +             datetime.fromtimestamp(follow["next_airing_at"]).strftime("%a %b %d %H:%M")
+    elif follow["status"] == "FINISHED" and follow["episodes"]:
+        aired, upcoming = follow["episodes"], "; finished airing"
+    else:
+        return None
+    if any(ep not in have for ep in range(max(follow["from_episode"], 1), aired + 1)):
+        return None
+    # A backup's upgrade is still owed while only the backup group(s) are here.
+    if any(haveGroups.get(ep, set()) <= groups for ep, groups in backupGroups.items()):
+        return None
+    probed = follow["probed_at"]
+    if not probed or now - datetime.fromisoformat(probed).replace(tzinfo=timezone.utc).timestamp()             > recheckHours * 3600:
+        return None
+    latest = max(have) if have else None
+    return (f"have up to ep {latest}" if latest else "nothing aired yet") + upcoming
+
+
 def cmdCheck(args) -> None:
     cfg = getAnimeConfig()
     savePath = cfg["savePath"].rstrip("/\\")
@@ -290,14 +321,10 @@ def cmdCheck(args) -> None:
         if not follows:
             print("Not following anything. Use: python main.py anime follow <id>")
             return
-        for i, f in enumerate(follows):
-            if i:
-                time.sleep(NYAA_DELAY)
+        searched = skipped = 0
+        for f in follows:
             aid = f["anilist_id"]
             name = f["romaji"] or f["english"]
-            found = findReleases(session, f, f["search"], cfg["excludedGroups"], cfg["mainGroups"])
-            db.setProbe(aid, groupsAvailable(found))
-            db.commit()
             offset = f["ep_offset"]
             if offset is None:
                 try:
@@ -318,6 +345,21 @@ def cmdCheck(args) -> None:
                 if newlyRecorded:
                     logging.info(f"{name}: recorded {newlyRecorded} file(s) found on disk")
             have = db.downloadedEpisodes(aid) | set(onDisk)
+            haveGroups = db.downloadedGroups(aid)
+            for ep, files in onDisk.items():
+                haveGroups.setdefault(ep, set()).update(lf.parsed.group.lower() for lf in files)
+
+            why = None if args.full else nothingDue(f, have, haveGroups, db.backupGroups(aid), cfg["recheckHours"])
+            if why:
+                skipped += 1
+                print(f"{name}: nothing due ({why})")
+                continue
+            if searched:
+                time.sleep(NYAA_DELAY)
+            searched += 1
+            found = findReleases(session, f, f["search"], cfg["excludedGroups"], cfg["mainGroups"])
+            db.setProbe(aid, groupsAvailable(found))
+            db.commit()
             byEp = episodeCandidates(found, offset, f["episodes"])
             plan = planShow(byEp, cfg["mainGroups"])
             mainLower = (plan.mainGroup or "").lower()
@@ -330,9 +372,6 @@ def cmdCheck(args) -> None:
             # Episodes `check` got as a backup and still lack the main group's
             # release (on disk or recorded). Episodes you already had from other
             # groups were never backups, so they don't count.
-            haveGroups = db.downloadedGroups(aid)
-            for ep, files in onDisk.items():
-                haveGroups.setdefault(ep, set()).update(lf.parsed.group.lower() for lf in files)
             upgrades = {ep for ep in db.backupEpisodes(aid) if mainLower not in haveGroups.get(ep, set())}
 
             todo = sorted(ep for ep in byEp if ep >= f["from_episode"] and (ep not in have or ep in upgrades))
@@ -367,8 +406,10 @@ def cmdCheck(args) -> None:
         if not args.dry_run:
             season, year = currentSeason()
             writeCatalog(db, season, year, cfg)
-    print(f"Done. Added {added} episode(s).")
-    logging.info(f"Done. Added {added} episode(s).")
+    summary = f"Done. Added {added} episode(s)" + (
+        f"; searched {searched} show(s), {skipped} had nothing due." if skipped else ".")
+    print(summary)
+    logging.info(summary)
 
 
 # ---------------------------------------------------------------- report
@@ -446,6 +487,8 @@ def addArguments(parser: argparse.ArgumentParser) -> None:
 
     p = sub.add_parser("check", help="download new episodes of followed shows")
     p.add_argument("--dry-run", action="store_true", help="show what would be added without adding")
+    p.add_argument("--full", action="store_true",
+                   help="search every show, even ones with nothing due by AniList's schedule")
     p.set_defaults(func=cmdCheck)
 
     p = sub.add_parser("open", aliases=["report"],

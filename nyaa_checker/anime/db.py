@@ -249,6 +249,14 @@ class AnimeDB:
         return {r[0] for r in self.conn.execute(
             "SELECT DISTINCT episode FROM downloads WHERE anilist_id = ? AND is_backup = 1", (anilistID,))}
 
+    def backupGroups(self, anilistID: int) -> dict[int, set[str]]:
+        """Episode -> lower-cased groups of the backups `check` downloaded."""
+        out: dict[int, set[str]] = {}
+        for ep, group in self.conn.execute(
+                "SELECT episode, group_name FROM downloads WHERE anilist_id = ? AND is_backup = 1", (anilistID,)):
+            out.setdefault(ep, set()).add((group or "").lower())
+        return out
+
     def recordOnDisk(self, anilistID: int, episode: int, fileName: str,
                      resolution: str | None, group: str) -> bool:
         """Remember an episode found in the library, so the database alone
