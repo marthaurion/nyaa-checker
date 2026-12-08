@@ -26,9 +26,10 @@ class FakeRemote(sqlite3.Connection):
         pass
 
 
-def media(aid: int, title: str) -> dict:
-    return {"id": aid, "title": {"romaji": title}, "startDate": {"year": 2026, "month": 10, "day": 1},
-            "season": "FALL", "seasonYear": 2026, "status": "RELEASING", "format": "TV",
+def media(aid: int, title: str, season: str = "FALL", year: int = 2026) -> dict:
+    return {"id": aid, "title": {"romaji": title}, "startDate": {"year": year, "month": 10, "day": 1},
+            "season": season, "seasonYear": year,
+            "status": "RELEASING" if season == "FALL" else "NOT_YET_RELEASED", "format": "TV",
             "popularity": 5000}
 
 
@@ -49,6 +50,7 @@ class SyncTest(unittest.TestCase):
         with self.machine("pc") as db:
             db.upsertShow(media(1, "Show One"))
             db.upsertShow(media(2, "Show Two"))
+            db.upsertShow(media(3, "Next Season Show", "WINTER", 2027))
             db.commit()
             self.assertEqual(sync.upload(db.conn), 0)
 
@@ -159,7 +161,9 @@ class SyncTest(unittest.TestCase):
             db.syncStart(hold=False)
         self.assertEqual(len(list((self.root / "pc" / "db" / "backups").glob("anime_*.db"))), 1)
 
-    def test_web_page_follow_and_unfollow(self):
+    @mock.patch("nyaa_checker.anime.web._seasons",
+                return_value={"/": ("FALL", 2026), "/next": ("WINTER", 2027)})
+    def test_web_page_follow_and_unfollow(self, _seasons):
         with self.machine("web"):
             server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -170,12 +174,36 @@ class SyncTest(unittest.TestCase):
 
             page = urllib.request.urlopen(base + "/").read().decode()
             self.assertIn("Show One", page)
+            self.assertNotIn("Next Season Show", page)
             self.assertIn('action="/follow"', page)
+            self.assertIn('href="/next"', page)
 
             data = urllib.parse.urlencode({"id": 1, "from": "4", "search": "", "offset": ""}).encode()
             page = urllib.request.urlopen(base + "/follow", data=data).read().decode()
             self.assertIn("Unfollow", page)
             self.assertEqual(self.remoteFollow(1), (None, None))
+
+            # The next season's page, and following from it comes back to it.
+            page = urllib.request.urlopen(base + "/next").read().decode()
+            self.assertIn("Next Season Show", page)
+            self.assertNotIn("Show One", page)
+            data = urllib.parse.urlencode({"id": 3, "back": "/next"}).encode()
+            resp = urllib.request.urlopen(base + "/follow", data=data)
+            self.assertEqual(urllib.parse.urlsplit(resp.url).path, "/next")
+            self.assertEqual(self.remoteFollow(3), (None, None))
+
+            # Refresh now starts one refresh at a time.
+            with mock.patch.object(web.subprocess, "Popen") as popen:
+                popen.return_value.poll.return_value = None  # still running
+                popen.return_value.wait.return_value = 0
+                for _ in range(2):
+                    data = urllib.parse.urlencode({"back": "/next"}).encode()
+                    page = urllib.request.urlopen(base + "/refresh", data=data).read().decode()
+                self.assertEqual(popen.call_count, 1)
+                self.assertIn("refresh", popen.call_args.args[0])
+                self.assertIn("--next", popen.call_args.args[0])
+                self.assertIn("Refreshing…", page)
+            web._refreshProc = None
 
             data = urllib.parse.urlencode({"id": 1}).encode()
             urllib.request.urlopen(base + "/unfollow", data=data).read()

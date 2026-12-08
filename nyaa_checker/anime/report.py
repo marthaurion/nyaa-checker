@@ -3,7 +3,7 @@ the page `anime serve` shows, with Follow/Unfollow buttons instead of commands."
 import json
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from html import escape
 from collections.abc import Callable
 from pathlib import Path
@@ -62,6 +62,13 @@ form.act details summary{font-size:12px;font-weight:400;color:var(--muted);paddi
 form.act label{display:block;font-size:12px;color:var(--muted);margin-top:4px}
 form.act input{font:inherit;font-size:12px;width:100%;max-width:220px;padding:2px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--text)}
 .card:target{outline:2px solid var(--accent)}
+nav.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 14px}
+nav.tabs a{padding:6px 14px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
+nav.tabs a.on{color:var(--text);border-color:var(--accent);font-weight:600}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 14px}
+.bar .sub{margin:0}
+.bar button{font-size:13px;padding:3px 12px}
+.bar button:disabled{color:var(--muted);cursor:default}
 """
 
 _JS = """
@@ -75,6 +82,11 @@ document.querySelectorAll('button[data-cmd]').forEach(b=>b.addEventListener('cli
  setTimeout(()=>b.textContent='Copy',1500);}));
 const t=location.hash&&document.getElementById(location.hash.slice(1));
 if(t){const d=t.closest('details');if(d)d.open=true;t.scrollIntoView({block:'center'});}
+// Times are sent in UTC and shown in the browser's time zone.
+document.querySelectorAll('time[datetime]').forEach(e=>{
+ e.textContent=new Date(e.dateTime).toLocaleString(undefined,e.classList.contains('ep')
+  ?{weekday:'short',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}
+  :{dateStyle:'medium',timeStyle:'short'})});
 """
 
 
@@ -82,9 +94,27 @@ class WebPage(NamedTuple):
     """What the served page needs on top of the static one."""
     follows: dict[int, sqlite3.Row]  # anilist_id -> follows row (from_episode, search, ep_offset)
     note: str = ""                   # shown under the heading (sync status), plain text
+    tabs: tuple[tuple[str, str], ...] = ()  # (label, path) of each season page
+    path: str = "/"                  # this page's path; forms come back to it
+    refreshing: bool = False         # a refresh is running
+    refreshedAt: str | None = None   # when the catalogue was last refreshed (UTC, ISO)
 
 
-def _actions(row: sqlite3.Row, follow: sqlite3.Row | None) -> str:
+def _webHeader(web: WebPage, seasonLabel: str) -> str:
+    on = ' class="on"'
+    tabs = "".join(f'<a href="{escape(path)}"{on if path == web.path else ""}>{escape(label)}</a>'
+                   for label, path in web.tabs)
+    when = (f'<time datetime="{escape(web.refreshedAt)}">{escape(web.refreshedAt)}</time>'
+            if web.refreshedAt else "never")
+    button = ('<button disabled>Refreshing…</button>' if web.refreshing
+              else '<button>Refresh now</button>')
+    return f"""<nav class="tabs">{tabs}</nav>
+<h1>Anime catalog: {escape(seasonLabel)}</h1>
+<div class="bar"><span class="sub">Catalog refreshed {when}. Follows take effect at the main PC's next <code>anime check</code>.</span>
+<form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form></div>"""
+
+
+def _actions(row: sqlite3.Row, follow: sqlite3.Row | None, back: str) -> str:
     """Follow (with options) or Unfollow (plus editing the options) forms."""
     aid = row["anilist_id"]
     fromEp = follow["from_episode"] if follow else 1
@@ -93,12 +123,13 @@ def _actions(row: sqlite3.Row, follow: sqlite3.Row | None) -> str:
     options = f"""<label>First episode to download <input name="from" type="number" min="1" value="{fromEp}"></label>
 <label>Custom Nyaa search <input name="search" value="{escape(search)}" placeholder="titles"></label>
 <label>Episodes in earlier seasons <input name="offset" type="number" min="0" value="{offset}" placeholder="looked up"></label>"""
+    hidden = f'<input type="hidden" name="id" value="{aid}"><input type="hidden" name="back" value="{escape(back)}">'
     if follow is None:
-        return f"""<form class="act" method="post" action="/follow"><input type="hidden" name="id" value="{aid}">
+        return f"""<form class="act" method="post" action="/follow">{hidden}
 <button class="main">Follow</button><details><summary>options</summary>{options}</details></form>"""
-    return f"""<form class="act" method="post" action="/unfollow"><input type="hidden" name="id" value="{aid}">
+    return f"""<form class="act" method="post" action="/unfollow">{hidden}
 <button class="main">Unfollow</button></form>
-<form class="act" method="post" action="/follow"><input type="hidden" name="id" value="{aid}">
+<form class="act" method="post" action="/follow">{hidden}
 <details><summary>options</summary>{options}<p><button>Save</button></p></details></form>"""
 
 
@@ -108,11 +139,15 @@ def _card(row: sqlite3.Row, followed: bool, downloaded: int, web: WebPage | None
     streaming = json.loads(row["streaming"] or "[]")
     groups = json.loads(row["nyaa_groups"]) if row["nyaa_groups"] else None
     eps = row["episodes"] or "?"
+    # Plain-text parts; the airing time is HTML (a <time> the page localises).
     bits = [row["format"] or "", row["start_date"] or "date TBA", f"{eps} eps",
             f"{row['popularity']:,} on AniList" if row["popularity"] else ""]
     if row["next_episode"] and row["next_airing_at"]:
-        when = datetime.fromtimestamp(row["next_airing_at"]).strftime("%a %b %d %H:%M")
-        bits.append(f"ep {row['next_episode']} {when}")
+        airs = datetime.fromtimestamp(row["next_airing_at"], timezone.utc)
+        airing = (f'ep {row["next_episode"]} <time class="ep" datetime="{airs.isoformat()}">'
+                  f'{airs.strftime("%a %b %d %H:%M")} UTC</time>')
+    else:
+        airing = ""
     chips = ""
     if row["score"]:
         chips += f'<span class="chip score" title="AniList average user score">★ {row["score"]}%</span>'
@@ -134,11 +169,11 @@ def _card(row: sqlite3.Row, followed: bool, downloaded: int, web: WebPage | None
     if web is None:
         action = f'<div class="cmd"><code>{escape(cmd)}</code><button data-cmd="{escape(cmd)}">Copy</button></div>'
     else:
-        action = _actions(row, web.follows.get(row["anilist_id"]) if followed else None)
+        action = _actions(row, web.follows.get(row["anilist_id"]) if followed else None, web.path)
     return f"""<div class="card" id="a{row['anilist_id']}" data-k="{escape(key)}">{img}<div class="body">
 <p class="title"><a href="{escape(row['site_url'] or '#')}" target="_blank" rel="noopener">{escape(title)}</a></p>
 {f'<p class="alt">{escape(alt)}</p>' if alt else ''}
-<div class="meta">{escape(' · '.join(b for b in bits if b))}</div>
+<div class="meta">{' · '.join([escape(b) for b in bits if b] + ([airing] if airing else []))}</div>
 <div class="chips">{chips}</div>
 <div class="meta" title="{escape(desc)}">{escape(desc[:120] + ('…' if len(desc) > 120 else ''))}</div>
 {action}
@@ -166,23 +201,26 @@ def renderReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: 
     sections = []
     for key, heading, desc in SECTIONS:
         cards = buckets[key]
-        if not cards and key == "following":
+        if not cards and (key == "following" or web is not None):
             continue
-        isOpen = " open" if key in OPEN_SECTIONS else ""
+        # A season page that isn't the current one is mostly "Not started yet": open everything.
+        isOpen = " open" if key in OPEN_SECTIONS or (web is not None and web.path != "/") else ""
         if web is not None and key == "following":
             desc = "Shows you follow. The main PC's <code>anime check</code> downloads new episodes."
         sections.append(
             f'<details{isOpen}><summary>{heading} <span class="n">({len(cards)})</span></summary>'
             f'<p class="desc">{desc}</p><div class="grid">{"".join(cards)}</div></details>'
         )
-    sub = ("Run commands from the nyaa checker folder." if web is None
-           else "Follows take effect at the main PC's next <code>anime check</code>.")
+    if web is None:
+        header = f"""<h1>Anime catalog: {escape(seasonLabel)}</h1>
+<p class="sub">Updated {datetime.now().strftime('%Y-%m-%d %H:%M')}. Run commands from the nyaa checker folder.</p>"""
+    else:
+        header = _webHeader(web, seasonLabel)
     note = f'<p class="note">{escape(web.note)}</p>' if web is not None and web.note else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Anime Catalog</title><style>{_CSS}</style></head><body><main>
-<h1>Anime catalog: {escape(seasonLabel)}</h1>
-<p class="sub">Updated {datetime.now().strftime('%Y-%m-%d %H:%M')}. {sub}</p>
+{header}
 {note}<input type="search" id="q" placeholder="Filter by title or service…">
 {''.join(sections)}
 </main><script>{_JS}</script></body></html>"""

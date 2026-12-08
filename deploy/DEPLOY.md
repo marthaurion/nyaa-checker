@@ -9,8 +9,12 @@ main PC through a Turso database:
   PC's next `anime check` takes it in and downloads accordingly.
 - `anime check` on the main PC sends what it downloaded to Turso, so the page
   shows it.
-- The server also runs `anime refresh` every 12 hours, so the catalog stays
-  current while the main PC sleeps.
+- The server also runs `anime refresh --next` every 12 hours, so the catalog
+  stays current while the main PC sleeps. **Refresh now** on the page runs it
+  straight away (it takes a few minutes; reload to see the results).
+- The page has a tab for the current season and one for the next, so you can
+  follow next season's shows before it starts. The tabs move on by themselves
+  when the season changes.
 
 The server never downloads anything; qBittorrent and the library stay on the
 main PC.
