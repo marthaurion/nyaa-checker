@@ -8,6 +8,8 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import http.cookiejar
+import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
@@ -16,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from nyaa_checker.anime import sync, web
+from nyaa_checker.anime.auth import Auth, AuthConfigError
 from nyaa_checker.anime.db import AnimeDB
 
 
@@ -218,6 +221,68 @@ class SyncTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as err:
                 urllib.request.urlopen(req)
             self.assertEqual(err.exception.code, 403)
+
+    def startServer(self) -> str:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_web_login(self):
+        password = "correct horse battery"
+        with mock.patch.object(web, "_auth", Auth({"ANIME_WEB_PASSWORD": password})), self.machine("web"):
+            base = self.startServer()
+            browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+            def post(path, **fields):
+                return browser.open(base + path, data=urllib.parse.urlencode(fields).encode())
+
+            # Logged out: pages and changes go to the login page; the icon doesn't.
+            resp = browser.open(base + "/next")
+            self.assertEqual(urllib.parse.urlsplit(resp.url).path, "/login")
+            # "no-referrer" would make browsers send "Origin: null" on form posts.
+            self.assertEqual(resp.headers["Referrer-Policy"], "same-origin")
+            self.assertIn('type="password"', resp.read().decode())
+            self.assertEqual(post("/follow", id=1).url.split("?")[0], base + "/login")
+            self.assertIsNone(self.remoteFollow(1))
+            self.assertEqual(browser.open(base + "/icon.png").status, 200)
+
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                post("/login", password="nope", next="/next")
+            self.assertEqual(err.exception.code, 401)
+
+            # Logging in goes back to where you were, and changes work.
+            resp = post("/login", password=password, next="/next")
+            self.assertEqual(urllib.parse.urlsplit(resp.url).path, "/next")
+            self.assertIn("Log out", resp.read().decode())
+            post("/follow", id=1)
+            self.assertEqual(self.remoteFollow(1), (None, None))
+
+            # Logging out ends it.
+            post("/logout")
+            self.assertEqual(urllib.parse.urlsplit(browser.open(base + "/").url).path, "/login")
+
+    def test_login_attempts_are_limited(self):
+        auth = Auth({"ANIME_WEB_PASSWORD": "correct horse battery"})
+        results = [auth.tryLogin("1.2.3.4", "wrong", now=1000.0 + i) for i in range(6)]
+        self.assertEqual(results, ["wrong"] * 5 + ["locked"])
+        self.assertEqual(auth.tryLogin("1.2.3.4", "correct horse battery", now=1010.0), "locked")
+        self.assertEqual(auth.tryLogin("5.6.7.8", "correct horse battery", now=1010.0), "ok")
+        self.assertEqual(auth.tryLogin("1.2.3.4", "correct horse battery", now=1000.0 + 16 * 60), "ok")
+
+    def test_sessions(self):
+        auth = Auth({"ANIME_WEB_PASSWORD": "correct horse battery", "ANIME_WEB_SECRET": "s" * 64})
+        cookie = auth.newSession()
+        self.assertTrue(auth.validSession(cookie))
+        self.assertFalse(auth.validSession(cookie[:-1] + ("0" if cookie[-1] != "0" else "1")))
+        # Same secret after a restart: still logged in. A new password logs everyone out.
+        self.assertTrue(Auth({"ANIME_WEB_PASSWORD": "correct horse battery",
+                              "ANIME_WEB_SECRET": "s" * 64}).validSession(cookie))
+        self.assertFalse(Auth({"ANIME_WEB_PASSWORD": "another password!",
+                               "ANIME_WEB_SECRET": "s" * 64}).validSession(cookie))
+        with self.assertRaises(AuthConfigError):
+            Auth({"ANIME_WEB_PASSWORD": "change-me"})
 
 
 if __name__ == "__main__":

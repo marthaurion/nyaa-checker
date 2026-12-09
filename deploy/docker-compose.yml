@@ -11,6 +11,8 @@ services:
     build: ..
     restart: unless-stopped
     env_file: .env
+    environment:
+      ANIME_WEB_SECURE_COOKIE: "1"  # Cloudflare serves the site over HTTPS
     volumes:
       - ./server-data/db:/app/db      # anime.db, the Turso replica, backups
       - ./server-data/logs:/app/logs  # anime.log

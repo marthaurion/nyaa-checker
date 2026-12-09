@@ -100,6 +100,7 @@ class WebPage(NamedTuple):
     path: str = "/"                  # this page's path; forms come back to it
     refreshing: bool = False         # a refresh is running
     refreshedAt: str | None = None   # when the catalogue was last refreshed (UTC, ISO)
+    logout: bool = False             # show a Log out button (there's a login)
 
 
 def _webHeader(web: WebPage, seasonLabel: str) -> str:
@@ -113,7 +114,8 @@ def _webHeader(web: WebPage, seasonLabel: str) -> str:
     return f"""<nav class="tabs">{tabs}</nav>
 <h1>Anime catalog: {escape(seasonLabel)}</h1>
 <div class="bar"><span class="sub">Catalog refreshed {when}. Follows take effect at the main PC's next <code>anime check</code>.</span>
-<form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form></div>"""
+<form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form>
+{'<form method="post" action="/logout"><button>Log out</button></form>' if web.logout else ''}</div>"""
 
 
 def _actions(row: sqlite3.Row, follow: sqlite3.Row | None, back: str) -> str:
@@ -232,3 +234,25 @@ def renderReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: 
 {note}<input type="search" id="q" placeholder="Filter by title or service…">
 {''.join(sections)}
 </main><script>{_JS}</script></body></html>"""
+
+
+def renderLogin(nextPath: str, error: str = "") -> str:
+    """The web catalog's login page (one password)."""
+    err = f'<p class="note">{escape(error)}</p>' if error else ""
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Log in · Anime Catalog</title>
+<link rel="icon" type="image/png" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png">
+<style>{_CSS}
+.login{{max-width:340px;margin:12vh auto 0;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px}}
+.login img{{width:56px;height:56px;display:block;margin:0 auto 10px}}
+.login h1{{text-align:center;margin-bottom:16px}}
+.login input{{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;margin:0 0 12px}}
+.login button{{width:100%;font-size:15px;padding:8px;font-weight:600}}
+</style></head><body><main>
+<form class="login" method="post" action="/login"><img src="/icon.png" alt="">
+<h1>Anime catalog</h1>{err}
+<input type="hidden" name="next" value="{escape(nextPath)}">
+<input type="password" name="password" placeholder="Password" autocomplete="current-password" autofocus required>
+<button>Log in</button></form>
+</main></body></html>"""

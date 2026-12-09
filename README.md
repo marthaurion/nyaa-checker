@@ -111,7 +111,9 @@ browser.
 <http://127.0.0.1:8000> with **Follow** and **Unfollow** buttons in place of
 the commands (and the `--from` / `--search` / `--offset` options under
 "options"). It has a tab for the current season and one for the next, and a
-**Refresh now** button that runs `refresh --next` in the background. With Turso set up it runs on the home server, so you can follow
+**Refresh now** button that runs `refresh --next` in the background. With
+`ANIME_WEB_PASSWORD` set it has a login page (one password, 30-day sessions);
+without one it only serves on 127.0.0.1. With Turso set up it runs on the home server, so you can follow
 shows from anywhere; see [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 ## Download rules

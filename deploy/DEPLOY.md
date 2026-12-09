@@ -2,7 +2,7 @@
 
 The catalog page with Follow/Unfollow buttons (`python main.py anime serve`)
 runs in Docker on the always-on home server, behind the shared Cloudflare
-Tunnel, with Cloudflare Access as its login. It shares `db/anime.db` with the
+Tunnel, behind one password like gundam-tcg and manga-queue. It shares `db/anime.db` with the
 main PC through a Turso database:
 
 - Following or unfollowing on the page goes to Turso straight away. The main
@@ -66,28 +66,29 @@ mkdir -p ~/services && cd ~/services
 git clone git@github-nyaa:marthaurion/nyaa-checker.git
 cd nyaa-checker/deploy
 cp .env.example .env && chmod 600 .env
-nano .env                        # the same TURSO_URL and TURSO_AUTH_TOKEN
+openssl rand -hex 32             # for ANIME_WEB_SECRET
+nano .env                        # TURSO_URL/TOKEN as on the main PC, a password, the secret
 mkdir -p server-data/db server-data/logs && sudo chown -R 1000:1000 server-data
 docker compose up -d --build && docker compose logs -f
 ```
 
-The log shows `Serving the catalog on http://0.0.0.0:8000`. The first page
-view takes in Turso's copy.
+The log shows `Serving the catalog on http://0.0.0.0:8000`. It refuses to
+start without `ANIME_WEB_PASSWORD` (8+ characters), so the page is never
+served without a login. The first page view takes in Turso's copy.
 
-## 4. Cloudflare Access, then the hostname
+## 4. The hostname
 
-Set up Access **before** the hostname, so the page is never public. The app
-has no login of its own.
+In the tunnel's settings, **Public Hostname → Add**: subdomain `anime`, your
+domain, service type **HTTP**, URL `anime:8000`.
 
-1. **Zero Trust → Access → Applications → Add an application → Self-hosted.**
-   Application domain: `anime.<your domain>`. Add a policy: Action **Allow**,
-   Include **Emails** with your email address. Use the **One-time PIN**
-   login method (or whichever one you already use).
-2. In the tunnel's settings, **Public Hostname → Add**: subdomain `anime`,
-   your domain, service type **HTTP**, URL `anime:8000`.
+Open `https://anime.<your domain>` and log in with the password. You stay
+logged in for 30 days per device; **Log out** is next to **Refresh now**.
+Five wrong passwords from one address lock it out for 15 minutes. Changing the
+password (then `docker compose up -d`) logs every device out.
 
-Open `https://anime.<your domain>`, log in with the emailed code, and the
-catalog appears.
+A Cloudflare Access application in front isn't needed. If you made one while
+following an earlier version of these steps, you can delete it (Zero Trust →
+Access → Applications) or keep it as a second gate.
 
 ## 5. The main PC's schedule
 
