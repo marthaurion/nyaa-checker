@@ -185,6 +185,10 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self) -> None:
+        # Read before any refusal: closing with the body unread resets the
+        # connection, and the browser may never see the answer.
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(min(length, 10_000)).decode("utf-8", "replace")
         action = urlsplit(self.path).path.strip("/")
         if action not in ("follow", "unfollow", "refresh", "login", "logout"):
             self._send(HTTPStatus.NOT_FOUND, "Not found")
@@ -194,8 +198,6 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlsplit(origin).netloc != self.headers.get("Host"):
             self._send(HTTPStatus.FORBIDDEN, "Cross-site request refused")
             return
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(min(length, 10_000)).decode("utf-8", "replace")
         form = {k: v[0] for k, v in parse_qs(raw).items()}
 
         if action == "login":

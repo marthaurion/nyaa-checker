@@ -32,7 +32,7 @@ _CSS = """
 @media (prefers-color-scheme:dark){:root{--bg:#161616;--card:#1f1f1f;--text:#ececea;--muted:#9a9a94;--line:#2e2e2c;--accent:#7aa7ff;--chip:#28303d}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+main{padding:24px clamp(16px,2vw,32px) 60px}
 h1{font-size:22px;margin:0 0 4px}
 .sub{color:var(--muted);margin:0 0 20px}
 input[type=search]{width:100%;max-width:420px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text);font:inherit;margin-bottom:8px}
@@ -40,7 +40,7 @@ details{margin-top:22px}
 summary{cursor:pointer;font-size:17px;font-weight:600;padding:6px 0}
 summary .n{color:var(--muted);font-weight:400}
 .desc{color:var(--muted);margin:2px 0 12px;font-size:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:12px;align-items:start}
 .card{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
 .card img{width:70px;height:100px;object-fit:cover;border-radius:6px;flex:none;background:var(--line)}
 .body{min-width:0;flex:1}
@@ -48,6 +48,10 @@ summary .n{color:var(--muted);font-weight:400}
 .title a{color:inherit;text-decoration:none}.title a:hover{text-decoration:underline}
 .alt{color:var(--muted);font-size:13px;margin:1px 0 4px;overflow-wrap:anywhere}
 .meta{font-size:13px;color:var(--muted)}
+.syn{font-size:13px;color:var(--muted);white-space:pre-line;overflow-wrap:anywhere;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.syn.open{display:block}
+button.more{border:0;background:none;padding:2px 0}
+button.more[hidden]{display:none}
 .chips{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0}
 .chip{background:var(--chip);border-radius:999px;padding:1px 8px;font-size:12px}
 .chip.none{opacity:.7}
@@ -75,9 +79,19 @@ nav.tabs a.on{color:var(--text);border-color:var(--accent);font-weight:600}
 """
 
 _JS = """
+// Show "More" only on synopses that are cut off. Ones that aren't on screen
+// (a closed section) have no size yet, so they're measured when it opens.
+function fitMore(){document.querySelectorAll('.syn:not(.open)').forEach(p=>{
+ if(p.clientHeight)p.nextElementSibling.hidden=p.scrollHeight<=p.clientHeight+1;});}
+document.querySelectorAll('button.more').forEach(b=>b.addEventListener('click',()=>{
+ const open=b.previousElementSibling.classList.toggle('open');
+ b.textContent=open?'Less':'More';b.setAttribute('aria-expanded',open);}));
+document.addEventListener('toggle',fitMore,true);
+addEventListener('resize',fitMore);
+fitMore();
 const q=document.getElementById('q');
 q.addEventListener('input',()=>{const v=q.value.toLowerCase();
- document.querySelectorAll('.card').forEach(c=>{c.style.display=c.dataset.k.includes(v)?'':'none'});});
+ document.querySelectorAll('.card').forEach(c=>{c.style.display=c.dataset.k.includes(v)?'':'none'});fitMore();});
 document.querySelectorAll('button[data-cmd]').forEach(b=>b.addEventListener('click',async()=>{
  try{await navigator.clipboard.writeText(b.dataset.cmd);b.textContent='Copied'}
  catch(e){const r=document.createRange();r.selectNodeContents(b.previousElementSibling);
@@ -139,6 +153,13 @@ def _actions(row: sqlite3.Row, follow: sqlite3.Row | None, back: str) -> str:
 <details><summary>options</summary>{options}<p><button>Save</button></p></details></form>"""
 
 
+def _synopsis(description: str | None) -> str:
+    """AniList's description as plain text, keeping its paragraph breaks."""
+    text = re.sub(r"<br\s*/?>[ \t]*\r?\n?", "\n", description or "", flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\s*\n\s*\n\s*", "\n\n", text).strip()
+
+
 def _card(row: sqlite3.Row, followed: bool, downloaded: int, web: WebPage | None = None) -> str:
     title = row["romaji"] or row["english"] or f"AniList {row['anilist_id']}"
     alt = row["english"] if row["english"] and row["english"] != title else ""
@@ -168,8 +189,9 @@ def _card(row: sqlite3.Row, followed: bool, downloaded: int, web: WebPage | None
         bits.append(f"{downloaded} downloaded")
     else:
         cmd = f"python main.py anime follow {row['anilist_id']}"
-    desc = re.sub(r"<[^>]+>", "", row["description"] or "")
-    desc = desc[:260] + ("…" if len(desc) > 260 else "")
+    synopsis = _synopsis(row["description"])
+    synopsisHtml = (f'<p class="syn">{escape(synopsis)}</p>'
+                    '<button type="button" class="more" aria-expanded="false" hidden>More</button>') if synopsis else ""
     key = " ".join(filter(None, [title, alt, row["synonyms"], " ".join(streaming)])).lower()
     img = f'<img src="{escape(row["cover"])}" alt="" loading="lazy">' if row["cover"] else "<img alt=''>"
     if web is None:
@@ -181,7 +203,7 @@ def _card(row: sqlite3.Row, followed: bool, downloaded: int, web: WebPage | None
 {f'<p class="alt">{escape(alt)}</p>' if alt else ''}
 <div class="meta">{' · '.join([escape(b) for b in bits if b] + ([airing] if airing else []))}</div>
 <div class="chips">{chips}</div>
-<div class="meta" title="{escape(desc)}">{escape(desc[:120] + ('…' if len(desc) > 120 else ''))}</div>
+{synopsisHtml}
 {action}
 </div></div>"""
 
