@@ -70,6 +70,7 @@ nav.tabs a.on{color:var(--text);border-color:var(--accent);font-weight:600}
 .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 14px}
 .bar .sub{margin:0}
 .bar button{font-size:13px;padding:3px 12px}
+.bar .feedback{font-size:13px;color:var(--muted)}
 .bar button:disabled{color:var(--muted);cursor:default}
 """
 
@@ -115,7 +116,8 @@ def _webHeader(web: WebPage, seasonLabel: str) -> str:
 <h1>Anime catalog: {escape(seasonLabel)}</h1>
 <div class="bar"><span class="sub">Catalog refreshed {when}. Follows take effect at the main PC's next <code>anime check</code>.</span>
 <form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form>
-{'<form method="post" action="/logout"><button>Log out</button></form>' if web.logout else ''}</div>"""
+{'<form method="post" action="/logout"><button>Log out</button></form>' if web.logout else ''}
+<a class="feedback" href="https://feedback.marthaurion.com/?service=nyaa-checker" target="_blank" rel="noopener">Feedback</a></div>"""
 
 
 def _actions(row: sqlite3.Row, follow: sqlite3.Row | None, back: str) -> str:
