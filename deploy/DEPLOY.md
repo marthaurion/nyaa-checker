@@ -84,7 +84,8 @@ domain, service type **HTTP**, URL `anime:8000`.
 Open `https://anime.<your domain>` and log in with the password. You stay
 logged in for 30 days per device.
 Five wrong passwords from one address lock it out for 15 minutes. Changing the
-password (then `docker compose up -d`) logs every device out.
+password (then `docker compose up -d`) logs every device out. (To share one login
+with the other services, see the gundam-tcg DEPLOY.md, "One login for every service".)
 
 A Cloudflare Access application in front isn't needed. If you made one while
 following an earlier version of these steps, you can delete it (Zero Trust →

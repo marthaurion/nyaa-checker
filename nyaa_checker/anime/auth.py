@@ -6,6 +6,9 @@ restarts (without it a random one is used and everyone is logged out on
 restart). Changing the password also logs everyone out.
 ANIME_WEB_SECURE_COOKIE=1 sends the cookie over HTTPS only.
 
+If the login shared by all the services is set up (see site_login.py), its
+password and cookie are used instead.
+
 Without a password there's no login: `anime serve` allows that only on
 127.0.0.1, for using it on your own PC.
 
@@ -20,6 +23,8 @@ import secrets
 import time
 from collections.abc import Mapping
 
+from .site_login import COOKIE as SITE_COOKIE, SiteLogin
+
 COOKIE = "anime_session"
 SESSION_DAYS = 30
 LOGIN_WINDOW_S, LOGIN_TRIES = 15 * 60, 5  # failed logins allowed per client per window
@@ -31,10 +36,12 @@ class AuthConfigError(RuntimeError):
 
 class Auth:
     def __init__(self, env: Mapping[str, str] = os.environ):
-        self.password = env.get("ANIME_WEB_PASSWORD", "")
+        self.site = SiteLogin.from_env(env)
+        self.cookie = SITE_COOKIE if self.site else COOKIE
+        self.password = self.site.password if self.site else env.get("ANIME_WEB_PASSWORD", "")
         self.secureCookie = env.get("ANIME_WEB_SECURE_COOKIE", "") == "1"
         secret = env.get("ANIME_WEB_SECRET", "")
-        self.randomSecret = not secret
+        self.randomSecret = not secret and not self.site
         # Mixing the password in means a password change logs every device out.
         self._key = hashlib.sha256(((secret or secrets.token_hex(32)) + "\0" + self.password).encode()).digest()
         self._failures: dict[str, list[float]] = {}
@@ -50,10 +57,14 @@ class Auth:
         return hmac.new(self._key, f"session:{exp}".encode(), hashlib.sha256).hexdigest()
 
     def newSession(self, now: float | None = None) -> str:
+        if self.site:
+            return self.site.new_session(now)
         exp = int((now or time.time()) + SESSION_DAYS * 86400)
         return f"{exp}.{self._sign(exp)}"
 
     def validSession(self, value: str | None, now: float | None = None) -> bool:
+        if self.site:
+            return self.site.valid_session(value, now)
         try:
             expS, sig = str(value or "").split(".", 1)
             exp = int(expS)

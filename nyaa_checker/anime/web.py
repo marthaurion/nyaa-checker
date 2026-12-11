@@ -28,10 +28,11 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from ..shared.config import getAnimeConfig
 from . import sync
-from .auth import COOKIE, SESSION_DAYS, Auth, AuthConfigError, safeNext
+from .auth import SESSION_DAYS, Auth, AuthConfigError, safeNext
 from .cli import bucketFor, currentSeason, nextSeason, reportRows
 from .db import AnimeDB
 from .report import ICON_FILE, WebPage, renderLogin, renderReport
+from .site_login import SiteLoginError
 
 SYNC_EVERY = 30  # seconds between taking in Turso's copy when the page is viewed
 PAGES = ("/", "/next")
@@ -147,13 +148,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _loggedIn(self) -> bool:
         try:
-            morsel = SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
+            morsel = SimpleCookie(self.headers.get("Cookie") or "").get(_auth.cookie)
         except CookieError:
             morsel = None
         return _auth.loggedIn(morsel.value if morsel else None)
 
     def _cookie(self, value: str, maxAge: int) -> str:
-        return (f"{COOKIE}={value}; Max-Age={maxAge}; Path=/; HttpOnly; SameSite=Lax"
+        return (f"{_auth.cookie}={value}; Max-Age={maxAge}; Path=/; HttpOnly; SameSite=Lax"
+                + (f"; Domain={_auth.site.domain}" if _auth.site else "")
                 + ("; Secure" if _auth.secureCookie else ""))
 
     def do_GET(self) -> None:
@@ -190,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(min(length, 10_000)).decode("utf-8", "replace")
         action = urlsplit(self.path).path.strip("/")
-        if action not in ("follow", "unfollow", "refresh", "login"):
+        if action not in ("follow", "unfollow", "refresh", "login", "logout"):
             self._send(HTTPStatus.NOT_FOUND, "Not found")
             return
         # Forms posted from another site are refused.
@@ -202,6 +204,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if action == "login":
             self._login(form)
+            return
+        if action == "logout":
+            self._redirect("/login", cookie=self._cookie("", 0))
             return
         back = form.get("back") if form.get("back") in PAGES else "/"
         if not self._loggedIn():
@@ -298,7 +303,7 @@ def serve(host: str, port: int, refreshHours: float) -> None:
     global _auth
     try:
         _auth = Auth()
-    except AuthConfigError as e:
+    except (AuthConfigError, SiteLoginError) as e:
         sys.exit(str(e))
     if not _auth.enabled and host not in ("127.0.0.1", "localhost", "::1"):
         sys.exit(f"Set ANIME_WEB_PASSWORD to serve on {host}: without it there's no login "

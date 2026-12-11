@@ -259,6 +259,25 @@ class SyncTest(unittest.TestCase):
             post("/follow", id=1)
             self.assertEqual(self.remoteFollow(1), (None, None))
 
+    def test_web_logout(self):
+        auth = Auth({"ANIME_WEB_PASSWORD": "correct horse battery"})
+        with mock.patch.object(web, "_auth", auth), self.machine("web"):
+            base = self.startServer()
+            browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            login = urllib.parse.urlencode({"password": auth.password}).encode()
+            self.assertIn("Log out", browser.open(base + "/login", data=login).read().decode())
+            self.assertEqual(browser.open(base + "/logout", data=b"").url, base + "/login")
+            self.assertIn("/login", browser.open(base + "/").url)
+
+    def test_shared_login(self):
+        env = {"SITE_DOMAIN": "example.com", "SITE_PASSWORD": "the shared password", "SITE_SECRET": "s" * 64}
+        auth = Auth({"ANIME_WEB_PASSWORD": "correct horse battery", **env})
+        self.assertEqual(auth.cookie, "site_session")
+        self.assertEqual(auth.tryLogin("a", "correct horse battery"), "wrong")
+        self.assertEqual(auth.tryLogin("a", "the shared password"), "ok")
+        # Each service has its own password, but their cookies work for each other.
+        self.assertTrue(Auth(env).validSession(auth.newSession()))
+
     def test_login_attempts_are_limited(self):
         auth = Auth({"ANIME_WEB_PASSWORD": "correct horse battery"})
         results = [auth.tryLogin("1.2.3.4", "wrong", now=1000.0 + i) for i in range(6)]

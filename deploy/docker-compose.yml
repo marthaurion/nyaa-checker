@@ -10,7 +10,10 @@ services:
   app:
     build: ..
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - .env
+      - path: ../../login.env  # the login shared by all the services, if it's set up
+        required: false
     environment:
       ANIME_WEB_SECURE_COOKIE: "1"  # Cloudflare serves the site over HTTPS
     volumes:
