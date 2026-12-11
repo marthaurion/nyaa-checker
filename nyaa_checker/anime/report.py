@@ -40,7 +40,7 @@ details{margin-top:22px}
 summary{cursor:pointer;font-size:17px;font-weight:600;padding:6px 0}
 summary .n{color:var(--muted);font-weight:400}
 .desc{color:var(--muted);margin:2px 0 12px;font-size:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:12px;align-items:start}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:12px}
 .card{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
 .card img{width:70px;height:100px;object-fit:cover;border-radius:6px;flex:none;background:var(--line)}
 .body{min-width:0;flex:1}
@@ -83,11 +83,19 @@ _JS = """
 // (a closed section) have no size yet, so they're measured when it opens.
 function fitMore(){document.querySelectorAll('.syn:not(.open)').forEach(p=>{
  if(p.clientHeight)p.nextElementSibling.hidden=p.scrollHeight<=p.clientHeight+1;});}
+// Cards in a row share a height. Expanding one pins its row's cards at that
+// height first, so only the expanded one grows.
+function unpin(root){root.querySelectorAll('.card').forEach(c=>{c.style.minHeight=c.style.alignSelf='';});}
 document.querySelectorAll('button.more').forEach(b=>b.addEventListener('click',()=>{
+ const card=b.closest('.card'),grid=card.parentElement;
+ if(!b.previousElementSibling.classList.contains('open')){
+  const row=[...grid.children].filter(c=>c.offsetTop===card.offsetTop&&!c.style.minHeight);
+  row.map(c=>[c,c.offsetHeight]).forEach(([c,h])=>{c.style.minHeight=h+'px';c.style.alignSelf='start';});}
  const open=b.previousElementSibling.classList.toggle('open');
- b.textContent=open?'Less':'More';b.setAttribute('aria-expanded',open);}));
+ b.textContent=open?'Less':'More';b.setAttribute('aria-expanded',open);
+ if(!grid.querySelector('.syn.open'))unpin(grid);}));
 document.addEventListener('toggle',fitMore,true);
-addEventListener('resize',fitMore);
+addEventListener('resize',()=>{unpin(document);fitMore();});
 fitMore();
 const q=document.getElementById('q');
 q.addEventListener('input',()=>{const v=q.value.toLowerCase();
@@ -115,7 +123,6 @@ class WebPage(NamedTuple):
     path: str = "/"                  # this page's path; forms come back to it
     refreshing: bool = False         # a refresh is running
     refreshedAt: str | None = None   # when the catalogue was last refreshed (UTC, ISO)
-    logout: bool = False             # show a Log out button (there's a login)
 
 
 def _webHeader(web: WebPage, seasonLabel: str) -> str:
@@ -130,7 +137,6 @@ def _webHeader(web: WebPage, seasonLabel: str) -> str:
 <h1>Anime catalog: {escape(seasonLabel)}</h1>
 <div class="bar"><span class="sub">Catalog refreshed {when}. Follows take effect at the main PC's next <code>anime check</code>.</span>
 <form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form>
-{'<form method="post" action="/logout"><button>Log out</button></form>' if web.logout else ''}
 <a class="feedback" href="https://feedback.marthaurion.com/?service=nyaa-checker" target="_blank" rel="noopener">Feedback</a></div>"""
 
 

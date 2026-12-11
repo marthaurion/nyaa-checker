@@ -88,7 +88,7 @@ def renderPage(path: str = "/") -> str:
         notes.append(f"No {season.title()} {year} shows yet: a refresh fetches them.")
     tabs = tuple((f"{s.title()} {y}", p) for p, (s, y) in seasons.items())
     return renderReport(rows, followed, counts, bucketFor(cfg, followed), f"{season.title()} {year}",
-                        web=WebPage(follows, " ".join(notes), tabs, path, busy, refreshedAt, _auth.enabled))
+                        web=WebPage(follows, " ".join(notes), tabs, path, busy, refreshedAt))
 
 
 def _int(value: str | None) -> int | None:
@@ -190,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(min(length, 10_000)).decode("utf-8", "replace")
         action = urlsplit(self.path).path.strip("/")
-        if action not in ("follow", "unfollow", "refresh", "login", "logout"):
+        if action not in ("follow", "unfollow", "refresh", "login"):
             self._send(HTTPStatus.NOT_FOUND, "Not found")
             return
         # Forms posted from another site are refused.
@@ -202,9 +202,6 @@ class Handler(BaseHTTPRequestHandler):
 
         if action == "login":
             self._login(form)
-            return
-        if action == "logout":
-            self._redirect("/login", cookie=self._cookie("", 0))
             return
         back = form.get("back") if form.get("back") in PAGES else "/"
         if not self._loggedIn():

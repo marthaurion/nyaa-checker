@@ -255,13 +255,9 @@ class SyncTest(unittest.TestCase):
             # Logging in goes back to where you were, and changes work.
             resp = post("/login", password=password, next="/next")
             self.assertEqual(urllib.parse.urlsplit(resp.url).path, "/next")
-            self.assertIn("Log out", resp.read().decode())
+            self.assertIn("Next Season Show", resp.read().decode())
             post("/follow", id=1)
             self.assertEqual(self.remoteFollow(1), (None, None))
-
-            # Logging out ends it.
-            post("/logout")
-            self.assertEqual(urllib.parse.urlsplit(browser.open(base + "/").url).path, "/login")
 
     def test_login_attempts_are_limited(self):
         auth = Auth({"ANIME_WEB_PASSWORD": "correct horse battery"})

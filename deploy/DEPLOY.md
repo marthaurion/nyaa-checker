@@ -82,7 +82,7 @@ In the tunnel's settings, **Public Hostname → Add**: subdomain `anime`, your
 domain, service type **HTTP**, URL `anime:8000`.
 
 Open `https://anime.<your domain>` and log in with the password. You stay
-logged in for 30 days per device; **Log out** is next to **Refresh now**.
+logged in for 30 days per device.
 Five wrong passwords from one address lock it out for 15 minutes. Changing the
 password (then `docker compose up -d`) logs every device out.
 
