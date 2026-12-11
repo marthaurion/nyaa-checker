@@ -68,14 +68,16 @@ form.act details summary{font-size:12px;font-weight:400;color:var(--muted);paddi
 form.act label{display:block;font-size:12px;color:var(--muted);margin-top:4px}
 form.act input{font:inherit;font-size:12px;width:100%;max-width:220px;padding:2px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--text)}
 .card:target{outline:2px solid var(--accent)}
-nav.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 14px}
+.top{display:flex;flex-wrap:wrap;gap:0 16px;align-items:center;border-bottom:1px solid var(--line);margin:0 0 14px}
+.top .links{display:flex;gap:14px;align-items:baseline;margin-left:auto;padding:4px 0}
+.top .links a,.top .links button{font-size:13px;color:var(--muted);text-decoration:none;border:0;padding:0;background:none}
+.top .links a:hover,.top .links button:hover{color:var(--text);text-decoration:underline}
+nav.tabs{display:flex;gap:4px}
 nav.tabs a{padding:6px 14px;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
 nav.tabs a.on{color:var(--text);border-color:var(--accent);font-weight:600}
 .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 14px}
 .bar .sub{margin:0}
 .bar button{font-size:13px;padding:3px 12px}
-.bar .feedback,.bar button.link{font-size:13px;color:var(--muted)}
-.bar button.link{border:0;padding:0;background:none;text-decoration:underline}
 .bar button:disabled{color:var(--muted);cursor:default}
 """
 
@@ -134,12 +136,12 @@ def _webHeader(web: WebPage, seasonLabel: str) -> str:
             if web.refreshedAt else "never")
     button = ('<button disabled>Refreshing…</button>' if web.refreshing
               else '<button>Refresh now</button>')
-    return f"""<nav class="tabs">{tabs}</nav>
+    return f"""<div class="top"><nav class="tabs">{tabs}</nav>
+<div class="links"><a href="https://feedback.marthaurion.com/?service=nyaa-checker" target="_blank" rel="noopener">Feedback</a>
+<form method="post" action="/logout"><button>Log out</button></form></div></div>
 <h1>Anime catalog: {escape(seasonLabel)}</h1>
 <div class="bar"><span class="sub">Catalog refreshed {when}. Follows take effect at the main PC's next <code>anime check</code>.</span>
-<form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form>
-<a class="feedback" href="https://feedback.marthaurion.com/?service=nyaa-checker" target="_blank" rel="noopener">Feedback</a>
-<form method="post" action="/logout"><button class="link">Log out</button></form></div>"""
+<form method="post" action="/refresh"><input type="hidden" name="back" value="{escape(web.path)}">{button}</form></div>"""
 
 
 def _actions(row: sqlite3.Row, follow: sqlite3.Row | None, back: str) -> str:
