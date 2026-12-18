@@ -3,13 +3,16 @@ publisher tags and hand new magnets to qBittorrent."""
 import argparse
 import logging
 import time
+from collections import Counter
+from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
 
 from ..shared.config import getNyaaStartPage
-from ..shared.logs import setupLogging
+from ..shared.logs import LOG_DIR, setupLogging
 from ..shared.torrentHandler import QBHandler
+from .follows import Matcher, describe, loadFollows, notANovel, tags
 from .tracker import LNTracker
 
 # -------------------
@@ -18,7 +21,7 @@ from .tracker import LNTracker
 SEARCH_URL = "https://nyaa.si/"
 CATEGORY = "3_1"  # English-Translated Light Novels
 
-KEYWORDS = ["[Yen Press]", "[J-Novel Club]", "[Seven Seas]", "[Kobo]", "[Kindle]", "[Kadokawa]", "[Cross Infinite World]"]
+KEYWORDS = ["[Yen Press]", "[J-Novel Club]", "[Seven Seas]", "[Kobo]", "[Kindle]", "[Kadokawa]", "[Cross Infinite World]", "[Airship]"]
 KEYWORDS_LOWER = [k.lower() for k in KEYWORDS]
 
 MAX_PAGES = 30
@@ -65,16 +68,43 @@ def scrapeSinglePage(session: requests.Session, page: int) -> list[tuple[str, st
     return results
 
 
-def scrapePages(max_pages: int = MAX_PAGES, keep_days: int = KEEP_DAYS) -> None:
-    qb = QBHandler()
+CHECKED_LOG = LOG_DIR / "ln_checked.log"
+
+
+class CheckedLog:
+    """logs/ln_checked.log: every title looked at this run and what happened to
+    it. Each run starts a fresh file and keeps the previous one as .1."""
+
+    def __init__(self, path: Path = CHECKED_LOG):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size:
+            path.replace(path.with_name(path.name + ".1"))
+        self.file = open(path, "w", encoding="utf-8")
+
+    def write(self, outcome: str, title: str, torrentID: str, note: str = "") -> None:
+        link = SEARCH_URL + f"view/{torrentID}" if torrentID else ""
+        self.file.write(f"{outcome:<12} {title}  {link}{'  -- ' + note if note else ''}\n")
+
+    def close(self) -> None:
+        self.file.close()
+
+
+def scrapePages(max_pages: int = MAX_PAGES, keep_days: int = KEEP_DAYS, dry_run: bool = False) -> None:
+    qb = None if dry_run else QBHandler()
     tracker = LNTracker()
-    tracker.prune(keep_days)
+    if not dry_run:
+        tracker.prune(keep_days)
+
+    follows = loadFollows()
+    matcher = Matcher(follows) if follows else None
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
     startPage = getNyaaStartPage()
 
-    added = 0
+    added = skipped = skippedFollowed = 0
+    skippedTags: Counter[str] = Counter()
+    checked = CheckedLog()
     try:
         for page in range(startPage, max_pages + 1):
             if page > startPage:
@@ -91,19 +121,58 @@ def scrapePages(max_pages: int = MAX_PAGES, keep_days: int = KEEP_DAYS) -> None:
 
             for torrentID, title, magnet in results:
                 if not any(kw in title.lower() for kw in KEYWORDS_LOWER):
+                    skipped += 1
+                    skippedTags.update(tags(title) or ["(no tag)"])
+                    match = matcher.match(title) if matcher else None
+                    if match is None:
+                        checked.write("skipped", title, torrentID)
+                        continue
+                    kind = notANovel(title)
+                    if kind:
+                        checked.write("skipped", title, torrentID,
+                                      f"you follow {match.series.name}, but this looks like {kind}")
+                        continue
+                    skippedFollowed += 1
+                    note = f"you follow {match.series.name}; {describe(match)}"
+                    checked.write("SKIPPED", title, torrentID, note)
+                    # Report each one once, and not when you already own every volume in it.
+                    if (match.missing or not match.volumes) and torrentID and not tracker.wasReported(torrentID):
+                        logging.warning(f"Skipped by the publisher filter: {title} "
+                                        f"({SEARCH_URL}view/{torrentID}) -- {note}")
+                        if not dry_run:
+                            tracker.markReported(torrentID, title)
                     continue
                 if not torrentID or not tracker.isNew(torrentID):
+                    checked.write("have", title, torrentID)
                     continue
 
-                if qb.addToQB(magnet, title):
+                if dry_run:
+                    added += 1
+                    checked.write("would queue", title, torrentID)
+                elif qb is not None and qb.addToQB(magnet, title):
                     tracker.markSeen(torrentID, title)
                     added += 1
+                    checked.write("queued", title, torrentID)
                     logging.info(f"Queued: {title} ({torrentID})")
+                else:
+                    checked.write("failed", title, torrentID)
     finally:
+        checked.close()
         tracker.close()
 
-    print(f"Done. Added {added} new torrent(s).")
-    logging.info(f"Done. Added {added} new torrent(s).")
+    done = f"Done. {'Would add' if dry_run else 'Added'} {added} new torrent(s)."
+    print(done)
+    logging.info(done)
+    if skipped:
+        top = ", ".join(f"{t} {n}" for t, n in skippedTags.most_common(8))
+        summary = (f"Skipped {skipped} title(s) without a publisher tag from KEYWORDS"
+                   + (f", {skippedFollowed} from series you follow" if matcher else "")
+                   + f". Most common tags: {top}. Every title checked is in {CHECKED_LOG}.")
+        print(summary)
+        logging.info(summary)
+    if matcher is None:
+        logging.info('Not checking skipped titles against the series you follow: add "ln" -> "follows" '
+                     "to config.json to turn that on")
 
 
 # -------------------
@@ -122,9 +191,14 @@ def addArguments(parser: argparse.ArgumentParser) -> None:
         default=KEEP_DAYS,
         help=f"Prune database entries older than this many days (default: {KEEP_DAYS})",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Check and report without sending anything to qBittorrent",
+    )
     parser.set_defaults(run=run)
 
 
 def run(args: argparse.Namespace) -> None:
     setupLogging("output.log", rotateEachRun=True)
-    scrapePages(max_pages=args.pages, keep_days=args.keep_days)
+    scrapePages(max_pages=args.pages, keep_days=args.keep_days, dry_run=getattr(args, "dry_run", False))

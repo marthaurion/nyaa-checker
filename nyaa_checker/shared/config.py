@@ -45,6 +45,15 @@ def getNyaaStartPage() -> int:
     return _load().get("nyaa", {}).get("startPage", 1)
 
 
+def getLNFollowsConfig() -> tuple[str, str] | None:
+    """(url, authToken) of the light novel organization script's Turso database,
+    from "ln" -> "follows" in config.json, used to read the series you follow.
+    A read-only token is enough. None when it isn't set up."""
+    section = _load().get("ln", {}).get("follows", {})
+    url, token = section.get("url") or "", section.get("authToken") or ""
+    return (url, token) if url and token else None
+
+
 def getSavePath() -> str:
     return _load().get("download", {}).get("savePath", DEFAULT_SAVE_PATH)
 

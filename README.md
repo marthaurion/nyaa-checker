@@ -35,6 +35,11 @@ Copy `config/config.json.example` to `config/config.json` and fill it in:
 - `qbittorrent` – connection details for the qBittorrent Web UI.
 - `nyaa.startPage` – first results page to scrape (default `1`).
 - `download.savePath` – where qBittorrent saves the downloads.
+- `ln.follows` – optional: the `url` and `authToken` of the light novel
+  organization script's Turso database (the one behind its web page). With it,
+  each run warns about releases of series you follow that the publisher filter
+  skipped. A read-only token is enough (Turso dashboard → the database → create
+  token → read-only).
 
 ## Usage
 
@@ -42,6 +47,7 @@ Copy `config/config.json.example` to `config/config.json` and fill it in:
 python main.py                    # crawl up to 30 pages (same as `python main.py ln`)
 python main.py ln --pages 5       # crawl fewer pages
 python main.py ln --keep-days 180 # prune DB entries older than 180 days this run
+python main.py ln --dry-run       # check and report, but send nothing to qBittorrent
 ```
 
 `main.py` runs both trackers: `python main.py ln ...` for light novels (the
@@ -57,6 +63,35 @@ Edit `KEYWORDS` in `nyaa_checker/ln/scraper.py` to change which publisher tags a
 The console shows page progress and any warnings/errors. A full record of every
 queued torrent goes to `logs/output.log` for later review; each run starts a
 fresh file and the previous run is kept as `logs/output.log.1`.
+
+Every title looked at, with its Nyaa link, goes to `logs/ln_checked.log`
+(previous run: `.1`), marked:
+
+| Mark | Meaning |
+|---|---|
+| `queued` | sent to qBittorrent (`would queue` with `--dry-run`) |
+| `have` | sent on an earlier run |
+| `skipped` | no publisher tag from `KEYWORDS` |
+| `SKIPPED` | no publisher tag from `KEYWORDS`, but it's a series you follow; the note says which volumes in it you don't own |
+| `failed` | qBittorrent refused it |
+
+The end of each run counts the skipped titles and their most common tags, which
+helps spot an uploader worth adding to `KEYWORDS`.
+
+### Series you follow
+
+With `ln.follows` set up, the run reads the series you follow from the light
+novel organization script (what its `send`, menu choice 2, last published;
+Completed and Dropped left out, including ones marked on its web page since).
+A skipped title from one of them is logged as a warning, once per torrent, when
+it has a volume you don't own, a volume number that couldn't be read, or words
+past the series' name (perhaps a side series). Audiobooks, manga (scene
+releases tagged `(Digital)`, or chapter ranges like `001-029`) and web-novel
+chapter posts share Nyaa's category; they're noted in `logs/ln_checked.log` but
+not warned about. Titles are matched by the
+series' English title or Calibre name, ignoring case, punctuation and a leading
+"The"/"A". Only reading is done; nothing changes in the organization script's
+data. Without a connection, the last copy (kept in `db/novel_follows`) is used.
 
 ---
 
@@ -247,7 +282,7 @@ Logs go to `logs/anime.log`.
 main.py                    entry point for both trackers
 nyaa_checker/
   shared/                  config, qBittorrent client, logging
-  ln/                      light-novel tracker (scraper.py, tracker.py)
+  ln/                      light-novel tracker (scraper.py, tracker.py, follows.py)
   anime/                   anime tracker
     cli.py                 `main.py anime` commands
     sources.py             AniList, SubsPlease and Nyaa RSS fetchers

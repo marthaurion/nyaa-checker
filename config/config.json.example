@@ -11,6 +11,12 @@
   "download": {
     "savePath": "E:/Downloads/Light Novels"
   },
+  "ln": {
+    "follows": {
+      "url": "",
+      "authToken": ""
+    }
+  },
   "anime": {
     "savePath": "G:/Anime",
     "showSubfolders": false,
