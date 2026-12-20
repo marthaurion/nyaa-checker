@@ -19,6 +19,8 @@ ICON_FILE = Path(__file__).resolve().parent / "static" / "icon.png"  # 512x512 P
 
 SECTIONS = [
     ("following", "Following", "Shows you follow. <code>python main.py anime check</code> downloads new episodes."),
+    ("completed", "Completed", "Followed shows marked finished: <code>anime check</code> no longer looks for "
+                  "them. They leave the page once their season is over."),
     (ON_SUBSPLEASE, "On SubsPlease", "Covered by SubsPlease. Shows you follow are listed under Following instead."),
     (MISSING, "Not on SubsPlease", "Airing for a while and SubsPlease still doesn't have them."),
     (PENDING, "Too early to tell", "Started recently. They move to another section once it's clear."),
@@ -62,6 +64,7 @@ button{font:inherit;font-size:12px;border:1px solid var(--line);background:var(-
 code{font-family:ui-monospace,Consolas,monospace}
 .note{background:var(--chip);border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:14px}
 form.act{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;margin-top:6px}
+form.act.b{display:inline-flex;margin-right:6px}
 form.act button.main{font-size:13px;padding:3px 12px;font-weight:600}
 form.act details{margin:0;flex-basis:100%}
 form.act details summary{font-size:12px;font-weight:400;color:var(--muted);padding:0}
@@ -120,7 +123,7 @@ document.querySelectorAll('time[datetime]').forEach(e=>{
 
 class WebPage(NamedTuple):
     """What the served page needs on top of the static one."""
-    follows: dict[int, sqlite3.Row]  # anilist_id -> follows row (from_episode, search, ep_offset)
+    follows: dict[int, sqlite3.Row]  # anilist_id -> follows row (from_episode, search, ep_offset, completed_at)
     note: str = ""                   # shown under the heading (sync status), plain text
     tabs: tuple[tuple[str, str], ...] = ()  # (label, path) of each season page
     path: str = "/"                  # this page's path; forms come back to it
@@ -157,8 +160,13 @@ def _actions(row: sqlite3.Row, follow: sqlite3.Row | None, back: str) -> str:
     if follow is None:
         return f"""<form class="act" method="post" action="/follow">{hidden}
 <button class="main">Follow</button><details><summary>options</summary>{options}</details></form>"""
-    return f"""<form class="act" method="post" action="/unfollow">{hidden}
+    if follow["completed_at"]:
+        return f"""<form class="act b" method="post" action="/resume">{hidden}
+<button class="main">Resume</button></form>
+<form class="act b" method="post" action="/unfollow">{hidden}<button class="main">Unfollow</button></form>"""
+    return f"""<form class="act b" method="post" action="/unfollow">{hidden}
 <button class="main">Unfollow</button></form>
+<form class="act b" method="post" action="/complete">{hidden}<button class="main">Completed</button></form>
 <form class="act" method="post" action="/follow">{hidden}
 <details><summary>options</summary>{options}<p><button>Save</button></p></details></form>"""
 
@@ -239,7 +247,7 @@ def renderReport(rows: list[sqlite3.Row], followed: set[int], downloadedCounts: 
     sections = []
     for key, heading, desc in SECTIONS:
         cards = buckets[key]
-        if not cards and (key == "following" or web is not None):
+        if not cards and (key in ("following", "completed") or web is not None):
             continue
         # A season page that isn't the current one is mostly "Not started yet": open everything.
         isOpen = " open" if key in OPEN_SECTIONS or (web is not None and web.path != "/") else ""

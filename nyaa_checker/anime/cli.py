@@ -5,6 +5,8 @@ carry), follow shows, and download new episodes into qBittorrent.
     python main.py anime list               # print shows not on SubsPlease
     python main.py anime follow <id|title>  # start following a show
     python main.py anime unfollow <id>
+    python main.py anime complete <id>      # finished: keep it listed, stop checking it
+    python main.py anime resume <id>        # undo complete
     python main.py anime check              # download new episodes of followed shows
     python main.py anime serve              # the catalog as a web page with Follow buttons
 
@@ -72,18 +74,85 @@ def carryOverCutoff() -> date:
     return date.today() - timedelta(days=CARRY_OVER_DAYS)
 
 
-def reportRows(db: AnimeDB, season: str, year: int, followed: set[int]):
-    """Shows for this season, recent shows still airing, and everything followed."""
+def seasonWindow(season: str, year: int) -> tuple[date, date]:
+    """First day of a season and first day of the next."""
+    start = date(year, SEASONS.index(season) * 3 + 1, 1)
+    nextS, nextY = nextSeason(season, year)
+    return start, date(nextY, SEASONS.index(nextS) * 3 + 1, 1)
+
+
+def lastAiring(row) -> date | None:
+    """When a show's last episode should air: from its next episode's airing
+    time and episode count, or, with no count yet, one cour (12 weeks) from its
+    start. None when there's nothing to go on."""
+    nextAir = (datetime.fromtimestamp(row["next_airing_at"], timezone.utc).date()
+               if row["next_airing_at"] else None)
+    if nextAir and row["episodes"] and row["next_episode"]:
+        return nextAir + timedelta(weeks=max(0, row["episodes"] - row["next_episode"]))
+    start = _startDate(row)
+    guesses = [d for d in (start and start + timedelta(weeks=12), nextAir) if d]
+    return max(guesses) if guesses else None
+
+
+def _startDate(row) -> date | None:
+    if row["start_date"]:
+        return date.fromisoformat(row["start_date"])
+    if row["season"] in SEASONS and row["year"]:
+        return seasonWindow(row["season"], row["year"])[0]
+    return None
+
+
+def startsAfter(row, season: str, year: int) -> bool:
+    """True for a show that starts after this season (a later season's show)."""
+    start = _startDate(row)
+    return start is not None and start >= seasonWindow(season, year)[1]
+
+
+def airsIn(row, season: str, year: int) -> bool:
+    """True if any of a show's episodes air during the season: its own season,
+    or one that started earlier and runs into this one (a two-cour show)."""
+    if row["season"] == season and row["year"] == year:
+        return True
+    first, end = seasonWindow(season, year)
+    start = _startDate(row)
+    if start is None or start >= end:
+        return False
+    if start >= first:
+        return True
+    if row["status"] not in ("RELEASING", "HIATUS"):
+        return False
+    last = lastAiring(row)
+    return last is None or last >= first
+
+
+def reportRows(db: AnimeDB, season: str, year: int, followed: set[int],
+               completed: frozenset[int] | set[int] = frozenset(), current: bool = True):
+    """The shows on one season's page: that season's shows, plus followed shows
+    airing in it. The current season's page also has recent shows still airing,
+    and every followed show except a later season's; completed shows only
+    appear on the pages of the seasons they aired in."""
     cutoff = carryOverCutoff().isoformat()
-    return [r for r in db.shows()
-            if (r["season"] == season and r["year"] == year)
-            or (r["status"] == "RELEASING" and (r["start_date"] or "") >= cutoff)
-            or r["anilist_id"] in followed]
+    out = []
+    for r in db.shows():
+        aid = r["anilist_id"]
+        if r["season"] == season and r["year"] == year:
+            out.append(r)
+        elif aid in completed:
+            if airsIn(r, season, year):
+                out.append(r)
+        elif aid in followed:
+            if airsIn(r, season, year) or (current and not startsAfter(r, season, year)):
+                out.append(r)
+        elif current and r["status"] == "RELEASING" and (r["start_date"] or "") >= cutoff:
+            out.append(r)
+    return out
 
 
-def bucketFor(cfg: dict, followed: set[int]):
+def bucketFor(cfg: dict, followed: set[int], completed: frozenset[int] | set[int] = frozenset()):
     """Returns a function mapping a show to its catalog section."""
     def bucketOf(row) -> str:
+        if row["anilist_id"] in completed:
+            return "completed"
         if row["anilist_id"] in followed:
             return "following"
         state = classify(row, cfg["subsPleaseGraceDays"])
@@ -94,10 +163,11 @@ def bucketFor(cfg: dict, followed: set[int]):
 
 
 def writeCatalog(db: AnimeDB, season: str, year: int, cfg: dict) -> Path:
-    followed = db.followedIDs()
-    counts = {r["anilist_id"]: len(db.downloadedEpisodes(r["anilist_id"])) for r in db.follows()}
-    return writeReport(reportRows(db, season, year, followed), followed, counts,
-                       bucketFor(cfg, followed), f"{season.title()} {year}")
+    followed, completed = db.followedIDs(), db.completedIDs()
+    counts = {r["anilist_id"]: len(db.downloadedEpisodes(r["anilist_id"]))
+              for r in db.follows(includeCompleted=True)}
+    return writeReport(reportRows(db, season, year, followed, completed), followed | completed, counts,
+                       bucketFor(cfg, followed, completed), f"{season.title()} {year}")
 
 
 def matchSubsPlease(db: AnimeDB, spTitles: list[str]) -> int:
@@ -183,14 +253,17 @@ def cmdRefresh(args) -> None:
                 db.commit()
                 time.sleep(NYAA_DELAY)
 
-        counts = {k: 0 for k in (ON_SUBSPLEASE, MISSING, PENDING, UPCOMING, OBSCURE, "following")}
-        for r in reportRows(db, season, year, followed):
-            counts[bucketOf(r)] += 1
+        counts = {k: 0 for k in (ON_SUBSPLEASE, MISSING, PENDING, UPCOMING, OBSCURE, "following", "completed")}
+        completed = db.completedIDs()
+        countOf = bucketFor(cfg, followed, completed)
+        for r in reportRows(db, season, year, followed, completed):
+            counts[countOf(r)] += 1
         path = writeCatalog(db, season, year, cfg)
 
     summary = (f"{counts[MISSING]} not on SubsPlease, {counts[PENDING]} too early to tell, "
                f"{counts[UPCOMING]} not started, {counts[OBSCURE]} obscure, "
-               f"{counts[ON_SUBSPLEASE]} on SubsPlease, {counts['following']} followed")
+               f"{counts[ON_SUBSPLEASE]} on SubsPlease, {counts['following']} followed"
+               + (f", {counts['completed']} completed" if counts["completed"] else ""))
     print(f"Done. {summary}.\nCatalog: {path.resolve()}")
     logging.info(summary)
     if args.open:
@@ -202,15 +275,16 @@ def cmdList(args) -> None:
     cfg = getAnimeConfig()
     season, year = currentSeason()
     with openDB() as db:
-        followed = db.followedIDs()
-        rows = reportRows(db, season, year, followed)
+        followed, completed = db.followedIDs(), db.completedIDs()
+        rows = reportRows(db, season, year, followed, completed)
         if not rows:
             print("Catalogue is empty. Run: python main.py anime refresh")
             return
-        bucketOf = bucketFor(cfg, followed)
+        bucketOf = bucketFor(cfg, followed, completed)
         wanted = [("Following", "following"), ("Not on SubsPlease", MISSING), ("Too early to tell", PENDING)]
         if args.all:
-            wanted += [("Not started yet", UPCOMING), ("Obscure", OBSCURE), ("On SubsPlease", ON_SUBSPLEASE)]
+            wanted += [("Completed", "completed"), ("Not started yet", UPCOMING), ("Obscure", OBSCURE),
+                       ("On SubsPlease", ON_SUBSPLEASE)]
         for heading, key in wanted:
             group = [r for r in rows if bucketOf(r) == key]
             if not group:
@@ -259,6 +333,22 @@ def cmdUnfollow(args) -> None:
         row = resolveShow(db, " ".join(args.show))
         print(f"Unfollowed {row['romaji']}." if db.unfollow(row["anilist_id"])
               else f"You weren't following {row['romaji']}.")
+        rewriteCatalog(db)
+
+
+def cmdComplete(args) -> None:
+    with openDB() as db:
+        row = resolveShow(db, " ".join(args.show))
+        print(f"Marked {row['romaji']} completed; check won't look for it any more." if db.complete(row["anilist_id"])
+              else f"{row['romaji']} isn't a followed show that's still in progress.")
+        rewriteCatalog(db)
+
+
+def cmdResume(args) -> None:
+    with openDB() as db:
+        row = resolveShow(db, " ".join(args.show))
+        print(f"Following {row['romaji']} again." if db.resume(row["anilist_id"])
+              else f"{row['romaji']} isn't marked completed.")
         rewriteCatalog(db)
 
 
@@ -484,6 +574,14 @@ def addArguments(parser: argparse.ArgumentParser) -> None:
     p = sub.add_parser("unfollow", help="stop following a show")
     p.add_argument("show", nargs="+")
     p.set_defaults(func=cmdUnfollow)
+
+    p = sub.add_parser("complete", help="mark a followed show finished: listed under Completed, no longer checked")
+    p.add_argument("show", nargs="+")
+    p.set_defaults(func=cmdComplete)
+
+    p = sub.add_parser("resume", help="undo complete: follow and check a completed show again")
+    p.add_argument("show", nargs="+")
+    p.set_defaults(func=cmdResume)
 
     p = sub.add_parser("check", help="download new episodes of followed shows")
     p.add_argument("--dry-run", action="store_true", help="show what would be added without adding")

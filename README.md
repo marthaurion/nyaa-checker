@@ -121,6 +121,8 @@ python main.py anime follow 191656 --from 5            # skip episodes 1-4
 python main.py anime follow 195516 --offset 48         # override the earlier-seasons episode count
 python main.py anime follow 12345 --search "Some Name" # custom Nyaa search if titles don't find it
 python main.py anime unfollow 189123
+python main.py anime complete 189123       # finished: listed under Completed, no longer checked
+python main.py anime resume 189123         # undo complete
 python main.py anime check --dry-run       # show what would be downloaded
 python main.py anime check                 # add new episodes to qBittorrent
 python main.py anime check --full          # ...searching every show, even ones with nothing due
@@ -137,13 +139,24 @@ streaming services have the show, and the Nyaa groups that have released it
 (most episodes first, up to four). Each card also has a copyable
 follow/unfollow command. Followed shows are listed first, under Following.
 
+A followed show is on the page of every season it airs in: its own, and the
+next one too when it runs into it (a two-cour show, going by AniList's episode
+count and airing schedule; a show with no episode count yet counts as one
+cour). The current season's page also keeps older follows that are still
+followed, but never a later season's.
+
+When a show you follow has ended, `complete` (or **Completed** on the web page)
+moves it to a Completed section and `check` stops looking for it, without
+losing its settings. Completed shows leave the page once their season is over.
+`resume`, **Resume** or following it again undoes it.
+
 `follow`, `unfollow` and `check` rewrite the page from the local database
 straight away (no network besides the Turso sync). Only `refresh` fetches new shows, scores and the
 SubsPlease schedule. `python main.py anime open` opens the page in your
 browser.
 
 `python main.py anime serve` serves the same catalog at
-<http://127.0.0.1:8000> with **Follow** and **Unfollow** buttons in place of
+<http://127.0.0.1:8000> with **Follow**, **Unfollow** and **Completed** buttons in place of
 the commands (and the `--from` / `--search` / `--offset` options under
 "options"). It has a tab for the current season and one for the next, and a
 **Refresh now** button that runs `refresh --next` in the background. With

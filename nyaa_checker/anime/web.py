@@ -64,13 +64,11 @@ def renderPage(path: str = "/") -> str:
         db = AnimeDB()
         try:
             _syncIn(db)
-            follows = {r["anilist_id"]: r for r in db.follows()}
-            followed = set(follows)
-            counts = {aid: len(db.downloadedEpisodes(aid)) for aid in followed}
-            if path == "/":
-                rows = reportRows(db, season, year, followed)
-            else:  # only that season's shows (followed ones go under Following)
-                rows = [r for r in db.shows() if r["season"] == season and r["year"] == year]
+            follows = {r["anilist_id"]: r for r in db.follows(includeCompleted=True)}
+            completed = {aid for aid, r in follows.items() if r["completed_at"]}
+            followed = set(follows) - completed
+            counts = {aid: len(db.downloadedEpisodes(aid)) for aid in follows}
+            rows = reportRows(db, season, year, followed, completed, current=(path == "/"))
             waiting = sync.pending(db.conn)
             refreshedAt = _lastRefreshISO(db)
         finally:
@@ -88,7 +86,8 @@ def renderPage(path: str = "/") -> str:
     if not rows:
         notes.append(f"No {season.title()} {year} shows yet: a refresh fetches them.")
     tabs = tuple((f"{s.title()} {y}", p) for p, (s, y) in seasons.items())
-    return renderReport(rows, followed, counts, bucketFor(cfg, followed), f"{season.title()} {year}",
+    return renderReport(rows, followed | completed, counts, bucketFor(cfg, followed, completed),
+                        f"{season.title()} {year}",
                         web=WebPage(follows, " ".join(notes), tabs, path, busy, refreshedAt))
 
 
@@ -110,10 +109,13 @@ def applyChange(action: str, form: dict[str, str]) -> int:
             if action == "follow":
                 db.follow(aid, max(1, _int(form.get("from")) or 1),
                           (form.get("search") or "").strip() or None, _int(form.get("offset")))
-                logging.info(f"web: followed {aid}")
+            elif action == "complete":
+                db.complete(aid)
+            elif action == "resume":
+                db.resume(aid)
             else:
                 db.unfollow(aid)
-                logging.info(f"web: unfollowed {aid}")
+            logging.info(f"web: {action} {aid}")
             db.syncFinish()
         finally:
             db.close()
@@ -192,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(min(length, 10_000)).decode("utf-8", "replace")
         action = urlsplit(self.path).path.strip("/")
-        if action not in ("follow", "unfollow", "refresh", "login", "logout"):
+        if action not in ("follow", "unfollow", "complete", "resume", "refresh", "login", "logout"):
             self._send(HTTPStatus.NOT_FOUND, "Not found")
             return
         # Forms posted from another site are refused.

@@ -81,6 +81,13 @@ class SyncTest(unittest.TestCase):
         finally:
             remote.close()
 
+    def remoteCompleted(self, aid: int):
+        remote = self.openRemote()
+        try:
+            return remote.execute("SELECT completed_at FROM follows WHERE anilist_id = ?", (aid,)).fetchone()[0]
+        finally:
+            remote.close()
+
     def test_follow_on_one_computer_reaches_the_other(self):
         with self.machine("web") as db:
             self.assertTrue(db.syncStart(hold=False))
@@ -198,6 +205,20 @@ class SyncTest(unittest.TestCase):
             resp = urllib.request.urlopen(base + "/follow", data=data)
             self.assertEqual(urllib.parse.urlsplit(resp.url).path, "/next")
             self.assertEqual(self.remoteFollow(3), (None, None))
+            # A next-season follow stays on its own season's page.
+            page = urllib.request.urlopen(base + "/").read().decode()
+            self.assertNotIn("Next Season Show", page)
+
+            # Completed: listed apart, with Resume; check no longer sees it.
+            data = urllib.parse.urlencode({"id": 1}).encode()
+            page = urllib.request.urlopen(base + "/complete", data=data).read().decode()
+            self.assertIn("Completed <span", page)
+            self.assertIn('action="/resume"', page)
+            self.assertIsNotNone(self.remoteCompleted(1))
+            data = urllib.parse.urlencode({"id": 1}).encode()
+            page = urllib.request.urlopen(base + "/resume", data=data).read().decode()
+            self.assertNotIn('action="/resume"', page)
+            self.assertIsNone(self.remoteCompleted(1))
 
             # Refresh now starts one refresh at a time.
             with mock.patch.object(web.subprocess, "Popen") as popen:

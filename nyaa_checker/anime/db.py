@@ -69,6 +69,10 @@ class AnimeDB:
             # Unfollowing keeps the row (unfollowed_at set), so an unfollow can
             # be shared with other computers through Turso like any change.
             self.conn.execute("ALTER TABLE follows ADD COLUMN unfollowed_at TEXT")
+        if "completed_at" not in followCols:
+            # Marked finished by the user: still listed (under Completed) but
+            # no longer searched for by `check`.
+            self.conn.execute("ALTER TABLE follows ADD COLUMN completed_at TEXT")
         if "updated_at" not in followCols:
             # When the user last followed/unfollowed/edited it; with Turso the
             # newer change wins.
@@ -200,7 +204,7 @@ class AnimeDB:
                ON CONFLICT(anilist_id) DO UPDATE SET from_episode=excluded.from_episode,
                    search=excluded.search, ep_offset=COALESCE(excluded.ep_offset, ep_offset),
                    followed_at=CASE WHEN unfollowed_at IS NULL THEN followed_at ELSE datetime('now') END,
-                   unfollowed_at=NULL, updated_at=excluded.updated_at""",
+                   unfollowed_at=NULL, completed_at=NULL, updated_at=excluded.updated_at""",
             (anilistID, fromEpisode, search, offset),
         )
         self.conn.commit()
@@ -218,14 +222,38 @@ class AnimeDB:
         self.conn.commit()
         return cur.rowcount > 0
 
-    def follows(self) -> list[sqlite3.Row]:
+    def complete(self, anilistID: int) -> bool:
+        """Mark a followed show finished: `check` stops looking for it."""
+        cur = self.conn.execute(
+            f"""UPDATE follows SET completed_at = datetime('now'), updated_at = {NOW_MS}
+               WHERE anilist_id = ? AND unfollowed_at IS NULL AND completed_at IS NULL""", (anilistID,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def resume(self, anilistID: int) -> bool:
+        """Undo complete(): the show is followed (and checked) again."""
+        cur = self.conn.execute(
+            f"""UPDATE follows SET completed_at = NULL, updated_at = {NOW_MS}
+               WHERE anilist_id = ? AND unfollowed_at IS NULL AND completed_at IS NOT NULL""", (anilistID,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def follows(self, includeCompleted: bool = False) -> list[sqlite3.Row]:
+        """Followed shows; completed ones only with includeCompleted."""
+        done = "" if includeCompleted else " AND f.completed_at IS NULL"
         return self.conn.execute(
-            """SELECT f.*, s.* FROM follows f JOIN shows s USING (anilist_id)
-               WHERE f.unfollowed_at IS NULL ORDER BY s.romaji"""
+            f"""SELECT f.*, s.* FROM follows f JOIN shows s USING (anilist_id)
+               WHERE f.unfollowed_at IS NULL{done} ORDER BY s.romaji"""
         ).fetchall()
 
     def followedIDs(self) -> set[int]:
-        return {r[0] for r in self.conn.execute("SELECT anilist_id FROM follows WHERE unfollowed_at IS NULL")}
+        """Shows followed and not marked completed."""
+        return {r[0] for r in self.conn.execute(
+            "SELECT anilist_id FROM follows WHERE unfollowed_at IS NULL AND completed_at IS NULL")}
+
+    def completedIDs(self) -> set[int]:
+        return {r[0] for r in self.conn.execute(
+            "SELECT anilist_id FROM follows WHERE unfollowed_at IS NULL AND completed_at IS NOT NULL")}
 
     def followRow(self, anilistID: int) -> sqlite3.Row | None:
         return self.conn.execute(
