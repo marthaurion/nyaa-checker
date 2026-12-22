@@ -37,7 +37,8 @@ from .library import episodesOnDisk, scanLibrary
 from .match import canon, looseMatch, safeFolderName, titlesMatch
 from .report import OBSCURE, writeReport
 from .sources import (
-    NYAA_DELAY, fetchAniList, fetchPrequelEpisodeTotal, fetchSubsPleaseTitles, makeSession,
+    NYAA_DELAY, fetchAniList, fetchPrequelEpisodeTotal, fetchSubsPleaseTitles, fetchTorrent,
+    makeSession,
 )
 
 SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
@@ -411,8 +412,11 @@ def cmdCheck(args) -> None:
         if not follows:
             print("Not following anything. Use: python main.py anime follow <id>")
             return
-        searched = skipped = 0
+        searched = skipped = failed = 0
+        blocked = False  # Nyaa is refusing requests: leave the rest for the next run
         for f in follows:
+            if blocked:
+                break
             aid = f["anilist_id"]
             name = f["romaji"] or f["english"]
             offset = f["ep_offset"]
@@ -487,7 +491,24 @@ def cmdCheck(args) -> None:
                 if qb is None:  # dry run
                     print(f"{label}: would add {title}")
                     continue
-                if qb.addToQB(cand.release.link, title, save_path=folder, category=cfg["category"]):
+                # Fetched here, one at a time: given the URLs, qBittorrent asks
+                # Nyaa for all of them at once and Nyaa drops some. An episode
+                # that fails isn't recorded, so the next run tries it again.
+                time.sleep(NYAA_DELAY)
+                try:
+                    torrent = fetchTorrent(session, cand.release.link)
+                except requests.RequestException as e:
+                    failed += 1
+                    logging.warning(f"{label}: couldn't download the .torrent, will try again next run ({e})")
+                    if e.response is not None and e.response.status_code in (403, 429):
+                        logging.warning("Nyaa is refusing requests; stopping here until the next run")
+                        blocked = True
+                        break
+                    continue
+                if not qb.addTorrentFile(torrent, title, cand.release.infoHash, save_path=folder,
+                                         category=cfg["category"]):
+                    failed += 1
+                else:
                     db.markDownloaded(aid, ep, title, cand.release.guid, cand.parsed.resolution,
                                       cand.parsed.group, isBackup)
                     added += 1
@@ -498,6 +519,8 @@ def cmdCheck(args) -> None:
             writeCatalog(db, season, year, cfg)
     summary = f"Done. Added {added} episode(s)" + (
         f"; searched {searched} show(s), {skipped} had nothing due." if skipped else ".")
+    if failed:
+        summary += f" {failed} failed; the next run tries them again."
     print(summary)
     logging.info(summary)
 

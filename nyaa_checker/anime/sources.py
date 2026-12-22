@@ -17,6 +17,7 @@ NYAA_NS = {"nyaa": "https://nyaa.si/xmlns/nyaa"}
 
 ANILIST_DELAY = 1.0  # AniList allows ~30-90 req/min
 NYAA_DELAY = 1.5
+TORRENT_RETRY_WAITS = (5, 15)  # seconds before each retry of a failed .torrent download
 
 _MEDIA_QUERY = """
 query ($page: Int, $season: MediaSeason, $year: Int, $status: MediaStatus, $startedAfter: FuzzyDateInt) {
@@ -130,6 +131,7 @@ class NyaaRelease(NamedTuple):
     seeders: int
     trusted: bool
     remake: bool
+    infoHash: str = ""
 
 
 def fetchNyaa(session: requests.Session, query: str) -> list[NyaaRelease]:
@@ -153,5 +155,29 @@ def fetchNyaa(session: requests.Session, query: str) -> list[NyaaRelease]:
             seeders=int(item.findtext("nyaa:seeders", "0", NYAA_NS) or 0),
             trusted=item.findtext("nyaa:trusted", "No", NYAA_NS) == "Yes",
             remake=item.findtext("nyaa:remake", "No", NYAA_NS) == "Yes",
+            infoHash=item.findtext("nyaa:infoHash", "", NYAA_NS).lower(),
         ))
     return releases
+
+
+def fetchTorrent(session: requests.Session, url: str) -> bytes:
+    """A release's .torrent file. Dropped connections, 429 and server errors are
+    retried after a wait; anything else (a 403 block, a 404) raises at once."""
+    for wait in (*TORRENT_RETRY_WAITS, None):
+        try:
+            resp = session.get(url, timeout=30)
+            resp.raise_for_status()
+            if not resp.content.startswith(b"d") or b"4:info" not in resp.content:
+                raise requests.RequestException("the response isn't a .torrent file")
+            return resp.content
+        except (requests.ConnectionError, requests.Timeout, requests.HTTPError) as e:
+            status = e.response.status_code if e.response is not None else None
+            if wait is None or (status is not None and status != 429 and status < 500):
+                raise
+            if status == 429 and e.response is not None:
+                retryAfter = e.response.headers.get("Retry-After", "")
+                if retryAfter.isdigit():
+                    wait = min(max(wait, int(retryAfter)), 60)
+            logging.info(f"Retrying {url} in {wait}s ({type(e).__name__}, status {status})")
+            time.sleep(wait)
+    raise AssertionError("unreachable")

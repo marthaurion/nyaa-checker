@@ -198,6 +198,10 @@ resolutions per episode would lose their older episodes from the count.
 - New episodes go straight into `savePath` (or `<savePath>/<show>` with
   `showSubfolders`), in the `category` qBittorrent category (created
   automatically).
+- `check` downloads the `.torrent` files itself, one at a time with a pause
+  between them, retrying dropped connections. An episode only counts as
+  downloaded once qBittorrent has the torrent; one that failed is reported and
+  tried again on the next run.
 
 **Skipping shows with nothing due.** Searching Nyaa takes 10-15 seconds per
 show, so `check` skips a show when AniList's airing schedule says every aired

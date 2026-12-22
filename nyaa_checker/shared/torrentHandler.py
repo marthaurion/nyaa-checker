@@ -35,6 +35,34 @@ class QBHandler():
             return False
         return True
 
+    def addTorrentFile(self, torrent: bytes, title: str, infoHash: str = "", save_path: str | None = None,
+                       category: str | None = None) -> bool:
+        """Add a .torrent file's contents. Unlike a URL, which qBittorrent only
+        fetches after answering, the answer says whether it was really added.
+        A torrent qBittorrent already has counts as added."""
+        try:
+            result = self.qb.torrents_add(
+                torrent_files=torrent,
+                save_path=save_path or self.savePath,
+                category=category or None,
+            )
+            if self._addSucceeded(result):
+                return True
+            problem = str(result)
+        except APIError as e:
+            problem = f"{type(e).__name__} {e}"
+        if infoHash and self._hasTorrent(infoHash):
+            logging.info(f"Already in qBittorrent: {title}")
+            return True
+        logging.error(f"qBittorrent didn't add '{title}': {problem}")
+        return False
+
+    def _hasTorrent(self, infoHash: str) -> bool:
+        try:
+            return bool(self.qb.torrents_info(torrent_hashes=infoHash))
+        except APIError:
+            return False
+
     def ensureCategory(self, category: str) -> None:
         """Create a qBittorrent category if it doesn't exist yet."""
         if not category:
